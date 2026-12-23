@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ExternalLink, Globe2, LoaderCircle, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Search } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
 
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { MorphLoader } from "@/components/arc/morph-loader/morph-loader";
+import { SourceCards, type SourceCardsSource } from "@/components/arc/source-cards/source-cards";
+import { TextShimmer } from "@/components/arc/text-shimmer/text-shimmer";
 import { httpRequest } from "@/lib/request";
 import { cn } from "@/lib/utils";
 
@@ -20,17 +25,6 @@ const normalizeMarkdown = (text: string) =>
     .trim();
 
 const cleanUrl = (url: string) => url.replace(/[\ue200-\ue202].*$/g, "").trim();
-
-const sourceKind = (url: string) => {
-  const host = (() => {
-    try {
-      return new URL(url).hostname;
-    } catch {
-      return "";
-    }
-  })();
-  return host.includes("github.com") ? "github" : "web";
-};
 
 function MarkdownResult({ content }: { content: string }) {
   return (
@@ -65,6 +59,25 @@ export function SearchPanel() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [startedAt, setStartedAt] = useState(0);
   const searched = loading || !!result || !!error;
+
+  const mappedSources = useMemo<SourceCardsSource[]>(
+    () =>
+      (result?.sources ?? [])
+        .map((source, index) => {
+          const url = cleanUrl(source.url || "");
+          if (!url) return null;
+          return {
+            id: `${url}-${index}`,
+            title: source.title || url,
+            url,
+            snippet: source.snippet,
+          } satisfies SourceCardsSource;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null),
+    [result?.sources],
+  );
+
+  const normalizedAnswer = useMemo(() => normalizeMarkdown(result?.answer || ""), [result?.answer]);
 
   useEffect(() => {
     if (!loading || !startedAt) return;
@@ -112,59 +125,55 @@ export function SearchPanel() {
             className={cn("min-w-0 flex-1 bg-transparent text-[15px] text-foreground outline-none placeholder:text-muted-foreground/70", searched ? "h-8" : "h-10")}
           />
           <button type="submit" disabled={loading || !prompt.trim()} className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:text-muted-foreground/60">
-            {loading ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}
+            {loading ? <MorphLoader variant="ring" size={16} tone={false} decorative /> : <Search className="size-4" />}
           </button>
         </form>
       </div>
 
-      {searched ? <div className="mx-auto w-full max-w-6xl flex-1 pt-6">
+      {searched ? <div className="mx-auto w-full max-w-4xl flex-1 space-y-5 pt-6 pb-12">
         {loading ? (
-          <div className="surface mx-auto flex max-w-3xl items-center gap-3 rounded-2xl px-4 py-3 text-sm text-foreground/80">
-            <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
-            搜索中... {(elapsedMs / 1000).toFixed(1)}s
+          <div className="surface flex items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm text-foreground/80">
+            <span className="flex items-center gap-2.5">
+              <MorphLoader variant="dots" size={18} tone={false} decorative />
+              <TextShimmer active>正在联网检索并整理答案…</TextShimmer>
+            </span>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">{(elapsedMs / 1000).toFixed(1)}s</span>
           </div>
         ) : null}
 
         {error ? <div className="rounded-2xl bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div> : null}
 
         {result ? (
-          <article className="grid gap-8 pb-12 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <div className="min-w-0">
-              <div className="mb-5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="rounded-full border border-border bg-muted px-3 py-1">{result.status || "done"}</span>
-                <span className="rounded-full border border-border bg-muted px-3 py-1">{(elapsedMs / 1000).toFixed(2)}s</span>
-                <span className="rounded-full border border-border bg-muted px-3 py-1">{result.sources?.length || 0} sources</span>
+          <SourceCards
+            sources={mappedSources}
+            status="done"
+            query={prompt}
+            duration={elapsedMs}
+            max={4}
+            label="引用来源"
+          >
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full border border-border bg-muted px-2.5 py-0.5">{result.status || "done"}</span>
+                  <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 tabular-nums">{(elapsedMs / 1000).toFixed(2)}s</span>
+                  <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 tabular-nums">{mappedSources.length} 个来源</span>
+                </div>
+                {normalizedAnswer ? (
+                  <CopyButton
+                    value={normalizedAnswer}
+                    label="复制回答"
+                    copiedLabel="已复制"
+                    errorLabel="失败"
+                    onCopied={() => toast.success("搜索回答已复制")}
+                  />
+                ) : null}
               </div>
               <div className="text-[15px]">
-                <MarkdownResult content={normalizeMarkdown(result.answer || "")} />
+                <MarkdownResult content={normalizedAnswer} />
               </div>
             </div>
-            {result.sources?.length ? (
-              <aside className="lg:sticky lg:top-24 lg:self-start">
-                <div className="mb-3 text-sm font-medium text-muted-foreground">来源</div>
-                <div className="divide-y divide-border">
-                  {result.sources.map((source, index) => {
-                    const url = cleanUrl(source.url || "");
-                    const kind = sourceKind(url);
-                    return (
-                      <a key={`${url || index}`} href={url} target="_blank" rel="noreferrer" className="flex gap-3 py-3 text-xs transition-colors hover:text-foreground">
-                        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center text-foreground/80">
-                          {kind === "github" ? <img src="/github.svg" alt="" aria-hidden="true" className="size-3.5 dark:invert" /> : <Globe2 className="size-3.5" />}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="line-clamp-2 font-medium leading-5 text-foreground">{source.title || url || "source"}</span>
-                          <span className="mt-1 flex items-center gap-1 truncate text-muted-foreground">
-                            <ExternalLink className="size-3 shrink-0" />
-                            {url}
-                          </span>
-                        </span>
-                      </a>
-                    );
-                  })}
-                </div>
-              </aside>
-            ) : null}
-          </article>
+          </SourceCards>
         ) : null}
       </div> : null}
     </section>

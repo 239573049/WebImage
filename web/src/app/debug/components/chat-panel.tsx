@@ -2,16 +2,19 @@
 
 import { useState } from "react";
 import { ImagePlus, LoaderCircle, Send, X } from "lucide-react";
+import { toast } from "sonner";
 
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { JsonViewer } from "@/components/arc/json-viewer/json-viewer";
+import SegmentedControl from "@/components/arc/segmented-control/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { httpRequest } from "@/lib/request";
 import { cn } from "@/lib/utils";
 
-import { pretty, type ChatCompletionResponse, type ChatContentPart, type ChatMessage } from "./types";
+import { type ChatCompletionResponse, type ChatContentPart, type ChatMessage } from "./types";
 
 type SelectedImage = {
   id: string;
@@ -136,25 +139,26 @@ export function ChatPanel() {
           <h2 className="text-sm font-medium text-muted-foreground">请求</h2>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-auto pt-4">
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
+          <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="chat-model">Model</Label>
               <Input id="chat-model" value={model} onChange={(event) => setModel(event.target.value)} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="chat-reasoning-effort">思考强度</Label>
-              <Select value={reasoningEffort || "default"} onValueChange={(value) => setReasoningEffort(value === "default" ? "" : value)}>
-                <SelectTrigger id="chat-reasoning-effort">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="default">默认</SelectItem>
-                  <SelectItem value="low">低</SelectItem>
-                  <SelectItem value="medium">中</SelectItem>
-                  <SelectItem value="high">高</SelectItem>
-                  <SelectItem value="xhigh">超高</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label>思考强度</Label>
+              <SegmentedControl
+                label="思考强度"
+                fullWidth
+                value={reasoningEffort || "default"}
+                onValueChange={(value) => setReasoningEffort(value === "default" ? "" : value)}
+                options={[
+                  { value: "default", label: "默认" },
+                  { value: "low", label: "低" },
+                  { value: "medium", label: "中" },
+                  { value: "high", label: "高" },
+                  { value: "xhigh", label: "超高" },
+                ]}
+              />
             </div>
           </div>
           <div className="space-y-2">
@@ -195,7 +199,14 @@ export function ChatPanel() {
             </Button>
           </div>
           {error ? <div className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div> : null}
-          <Textarea value={raw ? pretty(raw) : "{\n  \"messages\": []\n}"} readOnly className="min-h-72 resize-none rounded-xl border border-border bg-field p-4 font-mono text-xs leading-5" />
+          <JsonViewer
+            data={raw ?? { messages: [] }}
+            rootName="response"
+            defaultExpandDepth={2}
+            maxHeight={280}
+            label="原始返回 JSON"
+            onCopy={(detail) => toast.success(detail.kind === "path" ? `已复制路径 ${detail.path}` : "已复制字段值")}
+          />
         </div>
       </section>
       <section className="surface flex min-h-0 flex-col rounded-2xl p-5">
@@ -203,9 +214,27 @@ export function ChatPanel() {
           <h2 className="text-sm font-medium text-muted-foreground">对话</h2>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-auto pt-4">
-          {messages.length ? messages.map((message, index) => (
-            <div key={`${message.role}-${index}`} className="space-y-1.5 text-sm">
-              <div className={cn("text-xs font-medium", message.role === "user" ? "text-foreground/70" : message.role === "assistant" ? "text-primary" : "text-muted-foreground")}>{message.role}</div>
+          {messages.length ? messages.map((message, index) => {
+            const text = messageText(message);
+            return (
+            <div key={`${message.role}-${index}`} className="group space-y-1.5 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className={cn("text-xs font-medium", message.role === "user" ? "text-foreground/70" : message.role === "assistant" ? "text-primary" : "text-muted-foreground")}>{message.role}</div>
+                {text ? (
+                  <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                    <CopyButton
+                      iconOnly
+                      variant="plain"
+                      value={text}
+                      label="复制消息内容"
+                      copiedLabel="已复制"
+                      errorLabel="失败"
+                      className="!size-6 !min-h-6 !min-w-6 !p-0"
+                      onCopied={() => toast.success("已复制消息内容")}
+                    />
+                  </span>
+                ) : null}
+              </div>
               {messageImages(message).length ? (
                 <div className="flex flex-wrap gap-2">
                   {messageImages(message).map((url, imageIndex) => (
@@ -213,9 +242,10 @@ export function ChatPanel() {
                   ))}
                 </div>
               ) : null}
-              {messageText(message) ? <div className="whitespace-pre-wrap leading-7 text-foreground/85">{messageText(message)}</div> : null}
+              {text ? <div className="whitespace-pre-wrap leading-7 text-foreground/85">{text}</div> : null}
             </div>
-          )) : (
+            );
+          }) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">暂无对话消息</div>
           )}
         </div>

@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Ban, CheckCircle2, Copy, KeyRound, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
+import { Ban, CheckCircle2, KeyRound, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
+import { ConfirmPopover } from "@/components/arc/confirm-popover/confirm-popover";
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { InlineEdit } from "@/components/arc/inline-edit/inline-edit";
+import { StatusDot } from "@/components/arc/status-dot/status-dot";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -45,7 +48,6 @@ export function UserKeysCard() {
   const [isCreating, setIsCreating] = useState(false);
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [revealedKey, setRevealedKey] = useState("");
-  const [deletingItem, setDeletingItem] = useState<UserKey | null>(null);
   const [editingItem, setEditingItem] = useState<UserKey | null>(null);
   const [editName, setEditName] = useState("");
   const [editKey, setEditKey] = useState("");
@@ -111,22 +113,27 @@ export function UserKeysCard() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!deletingItem) {
-      return;
-    }
-    const item = deletingItem;
+  const handleDelete = async (item: UserKey) => {
     setItemPending(item.id, true);
     try {
       const data = await deleteUserKey(item.id);
       setItems(data.items);
-      setDeletingItem(null);
       toast.success("用户密钥已删除");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除用户密钥失败");
+      const message = error instanceof Error ? error.message : "删除用户密钥失败";
+      toast.error(message);
+      throw error;
     } finally {
       setItemPending(item.id, false);
     }
+  };
+
+  const handleRename = async (item: UserKey, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed || trimmed === item.name) return;
+    const data = await updateUserKey(item.id, { name: trimmed });
+    setItems(data.items);
+    toast.success("用户名称已更新");
   };
 
   const openEditDialog = (item: UserKey) => {
@@ -163,15 +170,6 @@ export function UserKeysCard() {
     }
   };
 
-  const handleCopy = async (value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success("已复制到剪贴板");
-    } catch {
-      toast.error("复制失败，请手动复制");
-    }
-  };
-
   return (
     <>
       <Card>
@@ -195,17 +193,15 @@ export function UserKeysCard() {
             <div className="rounded-xl bg-success/10 px-4 py-3 text-xs leading-6 text-success">
               <div className="text-sm font-medium">新密钥仅展示一次，请立即保存：</div>
               <div className="mt-3 flex flex-col gap-3 rounded-xl border border-border bg-field p-3 font-mono text-xs md:flex-row md:items-center md:justify-between">
-                <code className="break-all">{revealedKey}</code>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
+                <code className="break-all text-foreground">{revealedKey}</code>
+                <CopyButton
+                  value={revealedKey}
+                  label="复制密钥"
+                  copiedLabel="已复制"
+                  errorLabel="复制失败"
                   className="shrink-0"
-                  onClick={() => void handleCopy(revealedKey)}
-                >
-                  <Copy className="size-4" />
-                  复制
-                </Button>
+                  onCopied={() => toast.success("已复制到剪贴板")}
+                />
               </div>
             </div>
           ) : null}
@@ -227,11 +223,21 @@ export function UserKeysCard() {
                 return (
                   <div key={item.id} className="flex flex-col gap-3 rounded-2xl border border-border bg-field/50 p-4 md:flex-row md:items-center md:justify-between">
                     <div className="min-w-0 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="truncate text-sm font-medium text-foreground">{item.name}</div>
-                        <Badge variant={item.enabled ? "success" : "secondary"}>
-                          {item.enabled ? "已启用" : "已禁用"}
-                        </Badge>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <InlineEdit
+                          value={item.name}
+                          label="用户名称"
+                          variant="body"
+                          validate={(value) => (!value.trim() ? "名称不能为空" : null)}
+                          onSave={(next) => handleRename(item, next)}
+                          className="text-sm font-medium text-foreground"
+                        />
+                        <StatusDot
+                          size="sm"
+                          status={item.enabled ? "online" : "offline"}
+                          label={item.enabled ? "已启用" : "已禁用"}
+                          pulse={false}
+                        />
                       </div>
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                         <span>创建时间 {formatDateTime(item.created_at)}</span>
@@ -239,18 +245,18 @@ export function UserKeysCard() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         className="text-muted-foreground"
-                        title="编辑"
+                        title="更换密钥或修改备注"
                         onClick={() => openEditDialog(item)}
                         disabled={isPending}
                       >
                         {isPending ? <LoaderCircle className="animate-spin" /> : <Pencil />}
-                        编辑
+                        更换密钥
                       </Button>
                       <Button
                         type="button"
@@ -269,18 +275,23 @@ export function UserKeysCard() {
                         )}
                         {item.enabled ? "禁用" : "启用"}
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="text-destructive hover:text-destructive"
-                        title="删除"
-                        aria-label="删除"
-                        onClick={() => setDeletingItem(item)}
+                      <ConfirmPopover
+                        tone="danger"
+                        align="end"
+                        icon={<Trash2 className="size-3.5" />}
+                        title={`删除用户密钥「${item.name}」？`}
+                        description="删除后该密钥会立即失效，无法继续调用接口或登录画图页。"
+                        confirmLabel="删除"
+                        cancelLabel="取消"
+                        pendingLabel="删除中"
+                        successLabel="已删除"
+                        errorTitle="删除失败"
+                        retryLabel="重试"
                         disabled={isPending}
+                        onConfirm={() => handleDelete(item)}
                       >
-                        {isPending ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
-                      </Button>
+                        删除
+                      </ConfirmPopover>
                     </div>
                   </div>
                 );
@@ -322,36 +333,6 @@ export function UserKeysCard() {
             >
               {isCreating ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
               创建
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={Boolean(deletingItem)} onOpenChange={(open) => (!open ? setDeletingItem(null) : null)}>
-        <DialogContent>
-          <DialogHeader className="gap-2">
-            <DialogTitle>删除用户密钥</DialogTitle>
-            <DialogDescription className="text-sm leading-6">
-              确认删除用户密钥「{deletingItem?.name}」吗？删除后该密钥将无法继续调用接口。
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setDeletingItem(null)}
-              disabled={deletingItem ? pendingIds.has(deletingItem.id) : false}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => void handleDelete()}
-              disabled={deletingItem ? pendingIds.has(deletingItem.id) : false}
-            >
-              {deletingItem && pendingIds.has(deletingItem.id) ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-              删除
             </Button>
           </DialogFooter>
         </DialogContent>

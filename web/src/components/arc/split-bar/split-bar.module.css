@@ -1,0 +1,74 @@
+.figure { position: relative; display: grid; min-width: 0; gap: var(--space-3); margin: 0; color: var(--foreground); font-family: var(--font-body); letter-spacing: var(--tracking-body); line-height: var(--leading-body); }
+.probe { position: absolute; visibility: hidden; font-size: var(--text-xs); font-weight: 500; pointer-events: none; }
+
+/* Header: the title on the left, a readout on the right that names the highlighted share precisely, or the total. */
+.head { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.heading { display: grid; min-width: 0; gap: 2px; }
+.title { margin: 0; color: var(--foreground); font-size: var(--text-base); font-weight: 500; }
+.description { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.readout { position: relative; display: grid; min-width: 0; margin-left: auto; justify-items: end; }
+.readoutLine { display: flex; min-width: 0; align-items: baseline; gap: 8px; white-space: nowrap; font-size: var(--text-sm); }
+.readoutSwatch { width: 8px; height: 8px; flex: none; align-self: center; border-radius: 2px; background: var(--seg); }
+.readoutName { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; }
+.readoutShare { color: var(--foreground); font-size: var(--text-lg); font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.readoutValue { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* The bar: segments are full width layers cut with clip-path; a tinted body with a solid cap at its end, like the other charts. */
+.bar { position: relative; height: 44px; overflow: hidden; border-radius: 12px; background: var(--surface-muted); cursor: default; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+.segment { position: absolute; inset: 0; background: color-mix(in oklab, var(--seg) 42%, var(--surface)); transition: background-color var(--duration-fast) var(--ease-standard), opacity var(--duration-standard) var(--ease-standard); will-change: clip-path; }
+.segment[data-active] { background: color-mix(in oklab, var(--seg) 62%, var(--surface)); }
+.segment[data-dimmed] { opacity: .5; }
+.cap { position: absolute; top: 0; bottom: 0; left: 0; width: 3px; background: var(--seg); pointer-events: none; }
+.inside { position: absolute; top: 0; left: 0; display: flex; height: 100%; align-items: baseline; padding-top: 14px; box-sizing: border-box; color: var(--foreground); font-size: var(--text-xs); font-weight: 500; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+.insideName { display: inline-block; overflow: clip; font-weight: 400; }
+
+/* Outside labels and their leader lines. */
+.lane { position: relative; overflow: hidden; margin-top: calc(var(--space-3) * -1); }
+.leaders { position: absolute; top: 0; left: 0; overflow: visible; }
+.leader { fill: none; stroke: var(--border-strong); stroke-width: 1; stroke-linejoin: round; transition: opacity var(--duration-standard) var(--ease-standard); }
+.leader[data-dimmed] { opacity: .4; }
+.outside { position: absolute; top: 18px; left: 0; display: inline-flex; gap: 4px; color: var(--foreground); font-size: var(--text-xs); font-weight: 500; line-height: 1.4; white-space: nowrap; font-variant-numeric: tabular-nums; transition: opacity var(--duration-standard) var(--ease-standard); }
+.outsideName { color: var(--text-secondary); font-weight: 400; }
+.outside[data-dimmed] { opacity: .45; }
+
+/* Legend: each item toggles its segment; the swatch empties when a segment is off. */
+.legend { display: flex; min-width: 0; flex-wrap: wrap; gap: 2px 4px; margin: 0; margin-left: -8px; padding: 0; list-style: none; }
+.legendItem { display: inline-flex; min-height: 32px; align-items: baseline; gap: 8px; padding: 6px 10px 6px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--foreground); font: inherit; font-size: var(--text-sm); cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.legendItem[data-active] { background: var(--surface-muted); }
+@media (hover: hover) and (pointer: fine) { .legendItem:hover { background: var(--surface-muted); } }
+.legendLabel { display: inline-flex; align-items: baseline; gap: 8px; }
+.swatch { position: relative; width: 12px; height: 12px; flex: none; align-self: center; translate: 0 1px; box-sizing: border-box; border-right: 3px solid var(--seg); border-radius: 3px; background: color-mix(in oklab, var(--seg) 42%, var(--surface)); transition: background-color var(--duration-standard) var(--ease-standard), border-color var(--duration-standard) var(--ease-standard), box-shadow var(--duration-standard) var(--ease-standard); }
+.legendItem[data-off] .swatch { border-right-color: transparent; background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+.legendName { color: var(--text-secondary); transition: color var(--duration-fast) var(--ease-standard); }
+.legendItem[data-off] .legendName { color: var(--text-muted); text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.legendShare { position: relative; display: inline-grid; min-width: 2.6em; justify-items: start; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.legendOff { color: var(--text-muted); }
+
+/* Odometer digits. */
+.number { display: inline-flex; align-items: flex-start; white-space: nowrap; user-select: none; }
+.column { display: inline-block; overflow-x: clip; }
+.wheel { --feather: .18em; position: relative; display: inline-block; overflow: clip; margin-block: calc(var(--feather) * -1); padding-block: var(--feather); mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--feather) * 1.4), #000 calc(100% - var(--feather) * 1.4), transparent); }
+.symbol { display: inline-block; overflow-x: clip; white-space: pre; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .segment, .cap, .leader, .outside, .swatch { transition: none; }
+}
+
+:root .figure { container-type: inline-size; }
+:root .readoutShare { font-size: var(--v2-text-numeric); }
+@container (max-width: 540px) {
+  :root .head { display: grid; grid-template-columns: minmax(0, 1fr); }
+  :root .readout { margin: 0; justify-items: start; min-height: 20px; }
+  :root .readoutLine { font-size: var(--text-xs); }
+  :root .legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+  :root .legendItem { width: 100%; padding-inline: 4px; justify-content: space-between; gap: 4px; font-size: var(--text-xs); }
+}
+@media (pointer: coarse) { :root .legendItem { min-height: 44px; align-items: center; } }
+
+:root .legendItem[aria-disabled] { color: var(--link-accent); cursor: default; }
+@container (min-width: 541px) {
+  :root .legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  :root .legendItem { justify-content: space-between; width: 100%; }
+  :root .readout { min-height: 22px; }
+}

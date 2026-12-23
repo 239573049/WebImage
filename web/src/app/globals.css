@@ -20,8 +20,8 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--tw-accent);
+  --color-accent-foreground: var(--tw-accent-foreground);
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
@@ -68,9 +68,24 @@
   --secondary-foreground: #1d1d1f;
   --muted: rgb(118 118 128 / 0.08);
   --muted-foreground: #6e6e73;
-  --accent: rgb(118 118 128 / 0.1);
-  --accent-foreground: #1d1d1f;
+  --tw-accent: rgb(118 118 128 / 0.1);
+  --tw-accent-foreground: #1d1d1f;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-muted: #f5f5f7;
+  --text-secondary: #6e6e73;
+  --text-muted: #86868b;
+  --font-display: var(--font-sans);
+  --font-body: var(--font-sans);
+  --link-accent: #007aff;
+  --accent: #007aff;
+  --accent-strong: #0062cc;
+  --accent-subtle: rgb(0 122 255 / 0.12);
+  --accent-foreground: #ffffff;
+  --control-on: #007aff;
+  --control-fill: #007aff;
   --destructive: #ff3b30;
+  --danger: #ff3b30;
   --success: #248a3d;
   --warning: #c93400;
   --info: #0071a4;
@@ -104,7 +119,8 @@
 /* 深色：Apple 中性深灰（#161617 页面 / #1c1c1e 卡片 / #2c2c2e 弹层），  */
 /* 不带蓝色调，只有数据和系统蓝是亮的                                   */
 /* ------------------------------------------------------------------ */
-.dark {
+.dark,
+:root[data-theme="dark"] {
   color-scheme: dark;
 
   --background: #161617;
@@ -119,9 +135,22 @@
   --secondary-foreground: #f5f5f7;
   --muted: rgb(118 118 128 / 0.16);
   --muted-foreground: #98989d;
-  --accent: rgb(255 255 255 / 0.06);
-  --accent-foreground: #f5f5f7;
+  --tw-accent: rgb(255 255 255 / 0.06);
+  --tw-accent-foreground: #f5f5f7;
+  --surface: #1c1c1e;
+  --surface-raised: #2c2c2e;
+  --surface-muted: #242426;
+  --text-secondary: #98989d;
+  --text-muted: #8e8e93;
+  --link-accent: #0a84ff;
+  --accent: #0a84ff;
+  --accent-strong: #409cff;
+  --accent-subtle: rgb(10 132 255 / 0.2);
+  --accent-foreground: #ffffff;
+  --control-on: #0a84ff;
+  --control-fill: #0a84ff;
   --destructive: #ff453a;
+  --danger: #ff453a;
   --success: #30d158;
   --warning: #ff9f0a;
   --info: #64d2ff;

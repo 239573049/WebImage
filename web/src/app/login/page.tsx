@@ -3,14 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { KeyRound, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
+import { Button as ArcButton } from "@/components/arc/button/button";
+import { PasswordField } from "@/components/arc/password-field/password-field";
 import { HeaderActions } from "@/components/header-actions";
-import { Input } from "@/components/motion/input";
 import { PageLoader } from "@/components/page-loader";
 import { BrandMark } from "@/components/shell/brand";
-import { Button } from "@/components/ui/button";
 import { login } from "@/lib/api";
 import { pageFadeUp } from "@/lib/motion";
 import { useRedirectIfAuthenticated } from "@/lib/use-auth-guard";
@@ -65,10 +64,9 @@ export default function LoginPage() {
       >
         <BrandMark className="px-1" />
 
-        <div className="surface-raised space-y-6 rounded-[20px] p-6 sm:p-7">
-          <div className="space-y-2.5">
-            <div className="eyebrow">Sign in</div>
-            <h1 className="text-[26px] leading-tight font-semibold tracking-tight text-foreground">登录控制台</h1>
+        <div className="surface-raised space-y-6 rounded-[24px] p-6 sm:p-7">
+          <div className="space-y-2">
+            <h1 className="text-[24px] leading-tight font-medium tracking-tight text-foreground">登录控制台</h1>
             <p className="text-sm leading-6 text-muted-foreground">输入密钥后继续使用号池管理和图片生成功能。</p>
           </div>
 
@@ -79,31 +77,27 @@ export default function LoginPage() {
               void handleLogin();
             }}
           >
-            <Input
-              id="auth-key"
-              type="password"
-              label="密钥"
-              autoComplete="current-password"
-              placeholder="请输入密钥"
-              value={authKey}
-              onChange={(value) => {
-                setAuthKey(value);
-                if (error) setError("");
-              }}
-              error={error || undefined}
-              reserveErrorLine
-              leftIcon={<KeyRound />}
-              classNames={{
-                label: "px-0 text-[13px] text-foreground/80",
-                field: "rounded-xl border-input bg-field hover:border-border-strong",
-                input: "text-[15px]",
-              }}
-            />
+            <div className="space-y-1.5">
+              <PasswordField
+                id="auth-key"
+                label="访问密钥"
+                autoComplete="current-password"
+                placeholder="请输入管理员或用户密钥"
+                value={authKey}
+                onChange={(event) => {
+                  setAuthKey(event.target.value);
+                  if (error) setError("");
+                }}
+                messages={{ showPassword: "显示密钥", hidePassword: "隐藏密钥" }}
+              />
+              <div className="min-h-5 text-xs text-destructive" role={error ? "alert" : undefined}>
+                {error}
+              </div>
+            </div>
 
-            <Button type="submit" size="lg" className="w-full" disabled={isSubmitting}>
-              {isSubmitting ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              登录
-            </Button>
+            <ArcButton type="submit" size="lg" className="w-full" loading={isSubmitting}>
+              {isSubmitting ? "正在验证…" : "登录"}
+            </ArcButton>
           </form>
         </div>
 

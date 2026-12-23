@@ -1,0 +1,108 @@
+.root { --sc-card-h: 84px; --sc-radius: 14px; --sc-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; position: relative; container-type: inline-size; min-width: 0; color: var(--foreground); font-family: var(--font-body); font-size: var(--text-sm); letter-spacing: var(--tracking-body); line-height: var(--leading-body); }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+
+/* Status line */
+.header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.statusLine { display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-sm); line-height: 20px; }
+.statusIcon { position: relative; display: grid; width: 14px; height: 14px; flex: none; }
+.statusGlyph { position: absolute; inset: 0; display: grid; place-items: center; }
+.statusLine[data-status="searching"] .statusIcon { color: var(--text-muted); }
+.statusLine[data-status="done"] .statusIcon { color: var(--text-secondary); }
+.statusLine[data-status="empty"] .statusIcon { color: var(--text-muted); }
+.statusLine[data-status="error"] .statusIcon { color: var(--danger); }
+.statusText { display: flex; min-width: 0; align-items: baseline; gap: 4px; white-space: nowrap; }
+.statusLabel { display: inline-flex; flex: none; align-items: baseline; gap: 4px; color: var(--foreground); }
+.statusLine[data-status="searching"] .statusLabel { color: var(--text-secondary); }
+.shimmer { color: var(--foreground); }
+.statusCount { color: var(--text-secondary); }
+.statusDetail { min-width: 0; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; }
+.roll { position: relative; display: inline-flex; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.rollValue { display: inline-block; }
+.spinner { animation: sc-spin .8s linear infinite; }
+@keyframes sc-spin { to { transform: rotate(360deg); } }
+
+.headerAction { display: inline-flex; flex: none; }
+.action.action { min-height: 28px; gap: 6px; padding-inline: 10px 12px; font-size: var(--text-xs); }
+.toggleLabel { display: inline-grid; justify-items: end; }
+.toggleLabel > * { grid-area: 1 / 1; white-space: nowrap; }
+.toggleIcon { color: var(--text-muted); transition: transform var(--duration-standard) var(--ease-standard); }
+
+/* Answer slot */
+.answer:not(:empty) { padding-bottom: 16px; }
+
+/* Citations: the same chip as the number on each card, so [2] and card 2 read as one thing. */
+.chip, .cite { display: inline-grid; min-width: 18px; height: 18px; place-items: center; border-radius: 6px; padding: 0 5px; background: var(--surface-muted); color: var(--text-secondary); font-family: var(--font-body); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 500; letter-spacing: 0; line-height: 18px; transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.cite { position: relative; top: -1px; min-width: 17px; height: 17px; margin: 0 1px; border: 0; padding: 0 4px; cursor: pointer; line-height: 17px; vertical-align: baseline; -webkit-tap-highlight-color: transparent; --focus-outline-offset: 1px; }
+.cite::after { position: absolute; inset: -6px -2px; content: ""; }
+.cite[data-active] { background: var(--accent-subtle); color: var(--accent); }
+@media (hover: hover) and (pointer: fine) { .cite:not([data-active]):hover { background: color-mix(in oklab, var(--foreground) 10%, var(--surface-muted)); color: var(--foreground); } }
+
+/* Grid: one column per visible card plus the stack; two columns in narrow containers. */
+.grid { position: relative; display: grid; grid-template-columns: repeat(var(--sc-cols, 4), minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+@container (max-width: 540px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.slot { position: relative; display: grid; min-width: 0; min-height: var(--sc-card-h); }
+.slot[data-open] { z-index: 3; }
+
+.card { position: relative; display: flex; box-sizing: border-box; width: 100%; height: var(--sc-card-h); min-width: 0; flex-direction: column; gap: 4px; margin: 0; border: 1px solid var(--border-subtle); border-radius: var(--sc-radius); padding: 12px; --sc-card-bg: var(--surface); background: var(--sc-card-bg); color: inherit; cursor: pointer; font: inherit; text-align: left; text-decoration: none; -webkit-tap-highlight-color: transparent; transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
+.card:active { --sc-card-bg: var(--surface-muted); }
+@media (hover: hover) and (pointer: fine) { .card:hover { border-color: var(--border); --sc-card-bg: color-mix(in oklab, var(--surface-muted) 55%, var(--surface)); } }
+.card[data-highlighted] { border-color: color-mix(in oklab, var(--accent) 70%, var(--border)); --sc-card-bg: color-mix(in oklab, var(--accent) 6%, var(--surface)); }
+.card[data-highlighted] .cardChip { background: var(--accent-subtle); color: var(--accent); }
+
+.cardTop { display: flex; height: 18px; min-width: 0; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--text-xs); line-height: 18px; }
+.cardMark { display: grid; width: 14px; height: 14px; flex: none; place-items: center; color: var(--foreground); }
+.domain { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cardChip { flex: none; margin-right: -4px; }
+.cardTitle { display: -webkit-box; overflow: hidden; color: var(--foreground); font-size: calc(var(--text-sm) - 1px); line-height: 18px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+
+/* Reserved slot while searching: the card's outline with quiet bars where the meta row and title will land. */
+.skeleton { position: absolute; inset: 0; display: flex; box-sizing: border-box; flex-direction: column; border: 1px solid var(--border-subtle); border-radius: var(--sc-radius); padding: 12px; pointer-events: none; }
+.skeletonTop { display: flex; height: 18px; flex: none; align-items: center; gap: 8px; margin-bottom: 4px; }
+.bar { display: block; height: 8px; flex: none; border-radius: 4px; background: var(--surface-muted); animation: sc-pulse 1.4s var(--ease-standard) infinite alternate; }
+.skeleton > .bar { margin-block: 5px; }
+.skeletonTop .bar:first-child { height: 14px; border-radius: 999px; }
+.skeletonTop .barMarks.barMarks { width: 52px; height: 20px; }
+@keyframes sc-pulse { from { opacity: 1; } to { opacity: .45; } }
+
+/* Overflow stack */
+.stack { justify-content: space-between; }
+.stackMarks { display: flex; height: 18px; align-items: center; padding-left: 1px; }
+.stackMark { position: relative; display: grid; width: 20px; height: 20px; box-sizing: border-box; flex: none; place-items: center; margin-right: -5px; border-radius: 50%; background: var(--surface-raised, var(--surface)); box-shadow: 0 0 0 2px var(--sc-card-bg, var(--surface)), inset 0 0 0 1px var(--border-subtle); color: var(--foreground); transition: box-shadow var(--duration-fast) var(--ease-standard); }
+.stackText { display: flex; min-width: 0; flex-direction: column; }
+.stackCount { display: block; color: var(--foreground); font-size: calc(var(--text-sm) - 1px); line-height: 18px; }
+.stackSites { overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Hover preview: the only floating layer, so the only shadow. */
+.preview { position: absolute; z-index: 4; display: flex; box-sizing: border-box; width: min(304px, calc(100cqw)); flex-direction: column; gap: 4px; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 16px; background: var(--surface-raised, var(--surface)); box-shadow: var(--shadow-floating); pointer-events: none; text-align: left; }
+.preview[data-side="top"] { bottom: calc(100% + 8px); }
+.preview[data-side="bottom"] { top: calc(100% + 8px); }
+.preview[data-align="start"] { left: 0; }
+.preview[data-align="end"] { right: 0; }
+.previewHead { display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--foreground); font-size: var(--text-xs); line-height: 18px; }
+.previewSite { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.previewDate { flex: none; margin-left: auto; color: var(--text-muted); }
+.previewTitle { color: var(--foreground); font-size: var(--text-sm); font-weight: 500; line-height: 20px; }
+.previewSnippet { display: -webkit-box; overflow: hidden; color: var(--text-secondary); font-size: var(--text-xs); line-height: 18px; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.previewUrl { display: flex; min-width: 0; align-items: center; gap: 4px; margin-top: 4px; color: var(--text-muted); font-size: var(--text-xs); line-height: 18px; }
+.previewPath { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bar { animation: none; }
+  .spinner { animation-duration: 1.6s; }
+}
+
+:root .action[aria-expanded="true"] .toggleIcon { transform: rotate(180deg); }
+@media (pointer: coarse) { :root .action.action { min-height: 44px; } }
+
+:root :is(.cite, .chip) { border-radius: 8px; font-size: var(--text-xs); }
+@media (pointer: coarse) {
+  :root .cite { width: 24px; height: 24px; margin-inline: 10px; }
+  :root .cite::after { inset: -10px; }
+  :root .cite[data-active] { color: var(--link-accent); }
+}
+
+@container (max-width: 360px) {
+  :root .card { padding: 10px; }
+  :root .cardTop { gap: 4px; }
+  :root .stackSites { display: none; }
+}

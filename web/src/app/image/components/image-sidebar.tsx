@@ -1,8 +1,10 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle, MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
+import { MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
 
+import { MorphLoader } from "@/components/arc/morph-loader/morph-loader";
+import { StatusDot } from "@/components/arc/status-dot/status-dot";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getImageConversationStats, type ImageConversation } from "@/store/image-conversations";
@@ -92,7 +94,7 @@ export const ImageSidebar = memo(function ImageSidebar({
         >
           {isLoadingHistory ? (
             <div className="flex items-center gap-2 px-2 py-3 text-sm text-muted-foreground">
-              <LoaderCircle className="size-4 animate-spin" />
+              <MorphLoader variant="ring" size={16} tone={false} decorative />
               正在读取会话记录
             </div>
           ) : conversations.length === 0 ? (
@@ -144,10 +146,14 @@ export const ImageSidebar = memo(function ImageSidebar({
                     {stats.running > 0 || stats.queued > 0 ? (
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
                         {stats.running > 0 ? (
-                          <span className="rounded-full bg-primary/15 px-2 py-1 text-primary">处理中 {stats.running}</span>
+                          <span className="inline-flex items-center rounded-full bg-primary/12 px-2 py-0.5 text-primary">
+                            <StatusDot status="online" tone="info" size="sm" pulse label={`处理中 ${stats.running}`} />
+                          </span>
                         ) : null}
                         {stats.queued > 0 ? (
-                          <span className="rounded-full bg-warning/15 px-2 py-1 text-warning">排队 {stats.queued}</span>
+                          <span className="inline-flex items-center rounded-full bg-warning/12 px-2 py-0.5 text-warning">
+                            <StatusDot status="away" size="sm" label={`排队 ${stats.queued}`} />
+                          </span>
                         ) : null}
                       </div>
                     ) : null}

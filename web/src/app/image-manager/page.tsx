@@ -1,9 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Archive, CalendarDays, ChevronLeft, ChevronRight, Copy, Download, Eraser, HardDrive, ImageIcon, LoaderCircle, Maximize2, Plus, RefreshCw, Search, Tag, Trash2, X } from "lucide-react";
+import { Archive, CalendarDays, Download, Eraser, ImageIcon, LoaderCircle, Maximize2, Plus, RefreshCw, Search, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { ConfirmPopover } from "@/components/arc/confirm-popover/confirm-popover";
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { MetricCard } from "@/components/arc/metric-card/metric-card";
+import { Pagination } from "@/components/arc/pagination/pagination";
+import { SelectionToolbar } from "@/components/arc/selection-toolbar/selection-toolbar";
+import { UsageMeter } from "@/components/arc/usage-meter/usage-meter";
 import { DateRangeFilter } from "@/components/date-range-filter";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { PageEnter } from "@/components/page-enter";
@@ -17,7 +23,6 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { StatCard } from "@/components/ui/stat-card";
 import { cn } from "@/lib/utils";
 import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImagePaths, fetchManagedImagesPage, setImageTags, type ImageStorageStats, type ManagedImage } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
@@ -404,67 +409,112 @@ function ImageManagerContent() {
       ) : null}
 
       {/* Storage Stats Panel */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
+      <div className="grid gap-3 lg:grid-cols-12">
         {storage ? (
           <>
-            <StatCard
-              label="磁盘总量"
-              icon={<HardDrive />}
-              value={storage.disk_total_mb >= 1024 ? `${(storage.disk_total_mb / 1024).toFixed(1)} GB` : `${storage.disk_total_mb} MB`}
-            />
-            <StatCard
-              label="剩余空间"
-              icon={<HardDrive />}
-              tone={storage.disk_free_mb < 200 ? "danger" : storage.disk_free_mb < 500 ? "warning" : "success"}
-              value={storage.disk_free_mb >= 1024 ? `${(storage.disk_free_mb / 1024).toFixed(1)} GB` : `${storage.disk_free_mb} MB`}
-            />
-            <StatCard label="图片数量" icon={<ImageIcon />} value={storage.image_count} />
-            <StatCard
-              label="图片占用"
-              icon={<ImageIcon />}
-              value={storage.image_size_mb >= 1024 ? `${(storage.image_size_mb / 1024).toFixed(1)} GB` : `${storage.image_size_mb} MB`}
-            />
-            <Card className="col-span-2">
+            <div className="lg:col-span-5">
+              <UsageMeter
+                label="磁盘空间占用"
+                limit={Number((Math.max(storage.disk_total_mb, 1) / 1024).toFixed(2))}
+                unit="GB"
+                decimals={2}
+                freeLabel="剩余空间"
+                overLabel="磁盘紧张"
+                warnAt={0.8}
+                segments={[
+                  {
+                    id: "images",
+                    label: "图片存储",
+                    value: Number((Math.max(0, storage.image_size_mb) / 1024).toFixed(2)),
+                  },
+                  {
+                    id: "other",
+                    label: "其他占用",
+                    value: Number(
+                      (
+                        Math.max(0, storage.disk_total_mb - storage.disk_free_mb - storage.image_size_mb) /
+                        1024
+                      ).toFixed(2),
+                    ),
+                  },
+                ]}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3 lg:col-span-3">
+              <MetricCard
+                label="图片数量"
+                value={storage.image_count}
+                suffix=" 张"
+                context={`剩余 ${storage.disk_free_mb >= 1024 ? `${(storage.disk_free_mb / 1024).toFixed(1)} GB` : `${storage.disk_free_mb} MB`}`}
+              />
+              <MetricCard
+                label="图片占用"
+                value={storage.image_size_mb >= 1024 ? Number((storage.image_size_mb / 1024).toFixed(2)) : Math.round(storage.image_size_mb)}
+                suffix={storage.image_size_mb >= 1024 ? " GB" : " MB"}
+                context={`占磁盘 ${storage.disk_total_mb > 0 ? ((storage.image_size_mb / storage.disk_total_mb) * 100).toFixed(1) : "0"}%`}
+              />
+            </div>
+            <Card className="lg:col-span-4">
               <CardContent className="space-y-3 p-5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-[13px] text-muted-foreground">快捷操作</div>
-                  <span className="flex size-7 items-center justify-center rounded-xl bg-primary/15 text-primary">
-                    <RefreshCw className="size-4" />
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" disabled={storageLoading} onClick={() => { void loadStorage(); }}>
+                  <div className="text-[13px] font-medium text-foreground">存储维护操作</div>
+                  <Button size="sm" variant="ghost" disabled={storageLoading} onClick={() => void loadStorage()}>
                     <RefreshCw className={cn("size-3.5", storageLoading && "animate-spin")} />
                     刷新
                   </Button>
-                  <Button size="sm" variant="outline"
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
                     onClick={async () => {
-                      try { const r = await compressAllImages(); setCompressResult(`已压缩${r.saved_mb}MB`); void loadStorage(); }
-                      catch { setCompressResult("压缩失败"); }
-                    }}>
+                      try {
+                        const r = await compressAllImages();
+                        setCompressResult(`已压缩释放 ${r.saved_mb} MB`);
+                        void loadStorage();
+                      } catch {
+                        setCompressResult("压缩失败");
+                      }
+                    }}
+                  >
                     <Archive className="size-3.5" />
                     压缩优化
                   </Button>
-                  <Button size="sm" variant="tinted-destructive"
-                    onClick={() => setDeleteMode("byDate")}>
+                  <Button size="sm" variant="tinted-destructive" onClick={() => setDeleteMode("byDate")}>
                     <Trash2 className="size-3.5" />
                     按日期删除
                   </Button>
-                  <form onSubmit={async (e) => { e.preventDefault();
-                    try {
+                </div>
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                  <ConfirmPopover
+                    tone="danger"
+                    align="start"
+                    icon={<Eraser className="size-3.5" />}
+                    title={`清理图片至剩余 ${targetFreeMb} MB？`}
+                    description="将按时间从旧到新永久删除图片，直到可用磁盘空间达到目标值，删除后无法恢复。"
+                    confirmLabel="开始清理"
+                    cancelLabel="取消"
+                    pendingLabel="清理中"
+                    successLabel="清理完成"
+                    errorTitle="清理失败"
+                    retryLabel="重试"
+                    onConfirm={async () => {
                       const r = await deleteToTarget(targetFreeMb);
-                      toast.success(`已删除 ${r.removed} 张图片，释放 ${r.freed_mb ?? 0}MB`);
-                      void loadStorage();
-                    } catch { toast.error("清理失败"); }
-                  }} className="flex items-center gap-1.5">
-                    <Button size="sm" variant="outline" type="submit">
-                      <Eraser className="size-3.5" />
-                      清理至
-                    </Button>
-                    <Input className="w-14 px-1 text-center" type="number" min={50} value={targetFreeMb}
-                      onChange={(e) => setTargetFreeMb(Number(e.target.value) || 500)} />
-                    <span className="text-xs text-muted-foreground">MB 剩余</span>
-                  </form>
+                      toast.success(`已删除 ${r.removed} 张图片，释放 ${r.freed_mb ?? 0} MB`);
+                      await Promise.all([loadStorage(), loadImages(true)]);
+                    }}
+                  >
+                    清理至
+                  </ConfirmPopover>
+                  <Input
+                    className="h-8 w-20 px-2 text-center tabular-nums"
+                    type="number"
+                    min={50}
+                    aria-label="目标剩余空间（MB）"
+                    value={targetFreeMb}
+                    onChange={(e) => setTargetFreeMb(Number(e.target.value) || 500)}
+                  />
+                  <span className="text-xs text-muted-foreground">MB 剩余</span>
                   {compressResult ? <span className="text-xs text-success">{compressResult}</span> : null}
                 </div>
               </CardContent>
@@ -606,17 +656,16 @@ function ImageManagerContent() {
                       >
                         <Download className="size-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="text-muted-foreground"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(item.url);
-                          toast.success("图片地址已复制");
-                        }}
-                      >
-                        <Copy className="size-4" />
-                      </Button>
+                      <CopyButton
+                        iconOnly
+                        variant="plain"
+                        value={item.url}
+                        label="复制图片地址"
+                        copiedLabel="已复制"
+                        errorLabel="失败"
+                        className="!size-7 !min-h-7 !min-w-7 !p-0"
+                        onCopied={() => toast.success("图片地址已复制")}
+                      />
                       <Checkbox checked={selectedSet.has(imageKey(item))} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
                     </div>
                   </div>
@@ -698,20 +747,45 @@ function ImageManagerContent() {
               </div>
             )})}
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3 text-sm text-muted-foreground">
-            <span>第 {safePage} / {pageCount} 页，共 {total} 张</span>
-            <Button variant="outline" size="icon" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>
-              <ChevronLeft className="size-4" />
-            </Button>
-            <Button variant="outline" size="icon" disabled={safePage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>
-              <ChevronRight className="size-4" />
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-sm text-muted-foreground">
+            <span className="tabular-nums">第 {safePage} / {pageCount} 页，共 {total} 张</span>
+            <Pagination page={safePage} pageCount={pageCount} onPageChange={setPage} label="图片分页" />
           </div>
           {!isLoading && total === 0 ? (
             <EmptyState icon={<ImageIcon />} title="没有找到图片" description="调整日期范围或标签筛选后重试" className="border-t border-border" />
           ) : null}
         </CardContent>
       </Card>
+
+      <div className="pointer-events-none sticky bottom-4 z-30 flex justify-center empty:hidden">
+        <div className="pointer-events-auto max-w-full">
+          <SelectionToolbar
+            count={selectedPaths.length}
+            prefix="已选 "
+            suffix=" 张图片"
+            clearLabel="取消选择"
+            ariaLabel="图片批量操作"
+            onClear={() => setSelectedPaths([])}
+            actions={[
+              {
+                label: "下载所选",
+                icon: <Download className="size-3.5" />,
+                loading: isDownloading,
+                disabled: isDownloading || isDeleting,
+                onClick: () => void handleBatchDownload(),
+              },
+              {
+                label: "删除所选",
+                icon: <Trash2 className="size-3.5" />,
+                destructive: true,
+                disabled: isDeleting,
+                loading: isDeleting,
+                onClick: () => setDeleteMode("selected"),
+              },
+            ]}
+          />
+        </div>
+      </div>
 
       <Dialog open={dialogVisible} onOpenChange={(open) => { if (!open) closeDialog(); }}>
         <DialogContent className="max-w-sm overflow-hidden">

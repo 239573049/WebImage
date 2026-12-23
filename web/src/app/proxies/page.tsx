@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { Pagination } from "@/components/arc/pagination/pagination";
+import { SelectionToolbar } from "@/components/arc/selection-toolbar/selection-toolbar";
 import { PageEnter } from "@/components/page-enter";
 import { PageLoader } from "@/components/page-loader";
 import { SearchInput } from "@/components/search-input";
@@ -485,60 +487,41 @@ function ProxiesPageContent() {
                 </>
               )}
               {totalProxies > 0 ? (
-                <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-2 border-t border-border px-3.5 py-2 text-xs text-muted-foreground tabular-nums">
+                <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-2 border-t border-border px-3.5 py-2 text-xs text-muted-foreground tabular-nums">
                   <span>{debouncedQuery.trim() ? `匹配 ${filteredTotal} 个，共 ${totalProxies} 个代理` : `共 ${totalProxies} 个代理`}</span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="icon-sm"
-                      className="size-7 rounded-md"
-                      aria-label="上一页"
-                      disabled={page <= 1}
-                      onClick={() => setPage((value) => Math.max(1, value - 1))}
-                    >
-                      <ChevronLeft className="size-3.5" />
-                    </Button>
-                    <span>第 {Math.min(page, pageCount)} / {pageCount} 页</span>
-                    <Button
-                      variant="outline"
-                      size="icon-sm"
-                      className="size-7 rounded-md"
-                      aria-label="下一页"
-                      disabled={page >= pageCount}
-                      onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
-                    >
-                      <ChevronRight className="size-3.5" />
-                    </Button>
-                  </div>
-                  {selectedIds.size > 0 ? (
-                    <div className="flex items-center gap-2">
-                      <span>已选 {selectedIds.size} 个</span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => setSelectedIds(new Set())}
-                        disabled={isBatchDeleting}
-                      >
-                        <X className="size-3.5" />
-                        取消选择
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => setIsBatchDeleteOpen(true)}
-                        disabled={isBatchDeleting}
-                      >
-                        <Trash2 className="size-3.5" />
-                        批量删除
-                      </Button>
-                    </div>
-                  ) : null}
+                  <Pagination
+                    page={Math.min(page, pageCount)}
+                    pageCount={pageCount}
+                    onPageChange={setPage}
+                    label="代理池分页"
+                  />
                 </div>
               ) : null}
             </CardContent>
           </Card>
+
+          <div className="pointer-events-none sticky bottom-4 z-30 mt-3 flex justify-center empty:hidden">
+            <div className="pointer-events-auto max-w-full">
+              <SelectionToolbar
+                count={selectedIds.size}
+                prefix="已选 "
+                suffix=" 个代理"
+                clearLabel="取消选择"
+                ariaLabel="代理池批量操作"
+                onClear={() => setSelectedIds(new Set())}
+                actions={[
+                  {
+                    label: "批量删除",
+                    icon: <Trash2 className="size-3.5" />,
+                    destructive: true,
+                    loading: isBatchDeleting,
+                    disabled: isBatchDeleting,
+                    onClick: () => setIsBatchDeleteOpen(true),
+                  },
+                ]}
+              />
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="subscriptions">

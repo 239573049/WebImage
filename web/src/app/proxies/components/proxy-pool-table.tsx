@@ -1,7 +1,10 @@
 "use client";
 
 import { ArrowDownLeft, ArrowUpRight, LoaderCircle, Network, Pencil, PlugZap, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { StatusDot, type StatusDotStatus } from "@/components/arc/status-dot/status-dot";
 import { Tooltip } from "@/components/motion/tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,6 +42,13 @@ function HealthCell({ item }: { item: ProxyPoolItem }) {
     health?.last_error_at ? { label: "最近失败", value: formatProxyTime(health.last_error_at) } : null,
   ].filter((entry): entry is { label: string; value: string } => Boolean(entry));
 
+  const dotStatus: StatusDotStatus =
+    health?.state === "healthy"
+      ? "online"
+      : health?.state === "unhealthy"
+        ? "busy"
+        : "offline";
+
   return (
     <Tooltip
       side="top"
@@ -56,16 +66,19 @@ function HealthCell({ item }: { item: ProxyPoolItem }) {
     >
       <span
         tabIndex={0}
-        className="inline-flex rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex items-center gap-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         aria-label={`健康状态 ${meta.label}${health?.last_error ? `，最近错误 ${health.last_error}` : ""}`}
       >
-        <Badge variant={meta.variant} className="px-2 py-0 text-[11.5px]">
-          <span aria-hidden="true" className={cn("size-1.5 rounded-full", meta.dotClass)} />
-          {meta.label}
-          {health?.consecutive_failures && health.state !== "unhealthy" ? (
-            <span className="tabular-nums opacity-80">×{health.consecutive_failures}</span>
-          ) : null}
-        </Badge>
+        <StatusDot
+          size="sm"
+          status={dotStatus}
+          label={
+            health?.consecutive_failures && health.state !== "unhealthy"
+              ? `${meta.label} ×${health.consecutive_failures}`
+              : meta.label
+          }
+          pulse={false}
+        />
       </span>
     </Tooltip>
   );
@@ -299,6 +312,18 @@ export function ProxyPoolTable({
                   {item.health?.exit_ip ? (
                     <span className="inline-flex items-center gap-1.5">
                       <span className="font-mono text-xs text-foreground/80">{item.health.exit_ip}</span>
+                      <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                        <CopyButton
+                          iconOnly
+                          variant="plain"
+                          value={item.health.exit_ip}
+                          label="复制出口 IP"
+                          copiedLabel="已复制"
+                          errorLabel="失败"
+                          className="!size-6 !min-h-6 !min-w-6 !p-0"
+                          onCopied={() => toast.success("出口 IP 已复制")}
+                        />
+                      </span>
                       {item.enabled && duplicateIps.has(item.health.exit_ip.trim()) ? (
                         <HintBadge
                           label="出口重复"

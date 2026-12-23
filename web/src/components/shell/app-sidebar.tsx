@@ -1,8 +1,10 @@
 "use client";
 
 import { Fragment, useState } from "react";
-import { Check, ChevronsUpDown, Copy, Frame, LogOut, X } from "lucide-react";
+import { ChevronsUpDown, Frame, LogOut, X } from "lucide-react";
 import { toast } from "sonner";
+
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
 
 import {
   AnimatedSidebar,
@@ -210,19 +212,6 @@ function WorkspaceCard({
   baseUrl: string;
   roleLabel: string;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(baseUrl);
-      setCopied(true);
-      toast.success("接口地址已复制");
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error("复制失败，请手动复制");
-    }
-  };
-
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -240,7 +229,7 @@ function WorkspaceCard({
           {collapsed ? null : (
             <>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-semibold text-foreground">{host}</span>
+                <span className="block truncate text-[13px] font-medium text-foreground">{host}</span>
                 <span className="block truncate text-[11px] text-muted-foreground">{roleLabel} · API 服务</span>
               </span>
               <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -249,19 +238,19 @@ function WorkspaceCard({
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side={collapsed ? "right" : "bottom"} className="w-72 space-y-3">
-        <div className="eyebrow">接口地址</div>
+        <div className="text-xs font-medium text-muted-foreground">接口地址</div>
         <div className="flex items-center gap-2">
           <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-field px-2.5 py-1.5 font-mono text-xs text-foreground/85">
             {baseUrl}
           </code>
-          <button
-            type="button"
-            onClick={() => void copy()}
-            aria-label="复制接口地址"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
-          </button>
+          <CopyButton
+            iconOnly
+            value={baseUrl}
+            label="复制接口地址"
+            copiedLabel="已复制"
+            errorLabel="失败"
+            onCopied={() => toast.success("接口地址已复制")}
+          />
         </div>
         <p className="text-xs leading-5 text-muted-foreground">在第三方客户端里接入时，填写这个地址并配合你的密钥使用。</p>
       </PopoverContent>

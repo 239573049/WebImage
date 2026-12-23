@@ -1,10 +1,16 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, Download, EyeOff, LoaderCircle, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { Columns2, Download, EyeOff, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 
+import { DotMatrixLoader } from "@/components/arc/dot-matrix-loader/dot-matrix-loader";
+import { ImageCompare } from "@/components/arc/image-compare/image-compare";
+import SegmentedControl from "@/components/arc/segmented-control/segmented-control";
+import { StatusDot } from "@/components/arc/status-dot/status-dot";
+import { TextShimmer } from "@/components/arc/text-shimmer/text-shimmer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { imageExtensionForMime, imageExtensionFromUrl, sniffBase64ImageMime } from "@/lib/image-format";
 import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn, ImageTurnStatus, StoredImage, StoredReferenceImage } from "@/store/image-conversations";
@@ -243,6 +249,10 @@ const TurnView = memo(function TurnView({
   onDismissErrors,
   formatConversationTime,
 }: TurnViewProps) {
+  const [compareState, setCompareState] = useState<{ image: StoredImage; index: number } | null>(null);
+  const [compareRefIndex, setCompareRefIndex] = useState(0);
+  const [compareOrientation, setCompareOrientation] = useState<"horizontal" | "vertical">("horizontal");
+
   const referenceLightboxImages = useMemo(
     () =>
       turn.referenceImages.map((image, index) => ({
@@ -259,6 +269,16 @@ const TurnView = memo(function TurnView({
       onOpenLightbox(items, items.findIndex((item) => item.id === imageId));
     },
     [turn.images, onOpenLightbox],
+  );
+
+  const canCompare = turn.mode === "edit" && turn.referenceImages.length > 0;
+  const openCompare = useCallback(
+    (image: StoredImage, index: number) => {
+      setCompareRefIndex(0);
+      setCompareOrientation("horizontal");
+      setCompareState({ image, index });
+    },
+    [],
   );
 
   return (
@@ -341,7 +361,14 @@ const TurnView = memo(function TurnView({
 
             <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground sm:mb-4 sm:gap-2 sm:text-xs">
               <Badge variant="secondary">{turn.count} 张</Badge>
-              <Badge variant="secondary">{getTurnStatusLabel(turn.status)}</Badge>
+              <span className="inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5">
+                <StatusDot
+                  size="sm"
+                  status={getTurnStatusDot(turn.status)}
+                  label={getTurnStatusLabel(turn.status)}
+                  pulse={turn.status === "generating"}
+                />
+              </span>
               {turn.status === "queued" ? (
                 <Badge variant="warning">等待当前对话中的前序任务完成</Badge>
               ) : null}
@@ -356,7 +383,9 @@ const TurnView = memo(function TurnView({
                       conversationId={conversationId}
                       image={image}
                       index={index}
+                      canCompare={canCompare}
                       onOpen={openResultImage}
+                      onCompare={openCompare}
                       onContinueEdit={onContinueEdit}
                     />
                   );
@@ -378,9 +407,15 @@ const TurnView = memo(function TurnView({
                         )}
                       >
                       <div className="flex h-full min-h-16 flex-col items-center justify-center gap-1.5 px-2 py-2 text-center text-[11px] leading-4 text-destructive sm:gap-3 sm:px-6 sm:py-8 sm:text-sm sm:leading-6">
+                        <DotMatrixLoader
+                          state="error"
+                          size={32}
+                          decorative
+                          className="shrink-0"
+                        />
                         <p className="font-medium">图片 {index + 1}/{turn.images.length}</p>
                         <span className="line-clamp-2 sm:line-clamp-none">{image.error || "生成失败"}</span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-center gap-2">
                           {isTimeoutError && (
                             <button
                               type="button"
@@ -413,12 +448,13 @@ const TurnView = memo(function TurnView({
 
                 const imageTaskStatus = image.taskStatus || (turn.status === "queued" ? "queued" : "running");
                 const imageStatusLabel = imageTaskStatus === "queued" ? "排队中" : getProgressLabel(image.progress);
+                const stageProgress = imageTaskStatus === "running" ? getProgressFraction(image.progress) : undefined;
                 const showElapsed = imageTaskStatus === "running" && image.elapsedSecs != null;
                 return (
                   <div key={image.id} className="break-inside-avoid">
                     <div
                       className={cn(
-                        "relative overflow-hidden rounded-2xl border border-border bg-muted",
+                        "relative overflow-hidden rounded-2xl border border-border bg-muted/80",
                         turn.ratio === "1:1" && "aspect-square",
                         turn.ratio === "16:9" && "aspect-video",
                         turn.ratio === "9:16" && "aspect-[9/16]",
@@ -426,20 +462,24 @@ const TurnView = memo(function TurnView({
                         turn.ratio === "3:4" && "aspect-[3/4]",
                       )}
                     >
-                    <div className="flex h-full flex-col items-center justify-center gap-1.5 px-2 py-3 text-center text-muted-foreground sm:gap-3 sm:px-6 sm:py-8">
-                      <div className="rounded-full border border-border bg-card p-2 sm:p-3">
-                        {imageTaskStatus === "queued" ? (
-                          <Clock3 className="size-4 sm:size-5" />
-                        ) : (
-                          <LoaderCircle className="size-4 animate-spin sm:size-5" />
-                        )}
-                      </div>
-                      <p className="text-[11px] font-medium leading-4 sm:text-sm">
+                    <div className="flex h-full flex-col items-center justify-center gap-2 px-2 py-3 text-center text-muted-foreground sm:gap-3.5 sm:px-6 sm:py-8">
+                      <DotMatrixLoader
+                        variant={imageTaskStatus === "queued" ? "wave" : "ripple"}
+                        state="loading"
+                        progress={stageProgress}
+                        size={40}
+                        label={`图片 ${index + 1} ${imageStatusLabel}`}
+                      />
+                      <p className="text-[11px] font-medium leading-4 text-foreground/85 sm:text-sm">
                         图片 {index + 1}/{turn.images.length}
                       </p>
-                      <p className="text-[10px] leading-4 text-muted-foreground sm:text-xs">
+                      <TextShimmer
+                        as="p"
+                        active={imageTaskStatus === "running"}
+                        className="text-[10px] leading-4 sm:text-xs"
+                      >
                         {imageStatusLabel}
-                      </p>
+                      </TextShimmer>
                     </div>
                     </div>
                     {showElapsed ? (
@@ -491,6 +531,53 @@ const TurnView = memo(function TurnView({
           </div>
         </div>
       ) : null}
+
+      {compareState && turn.referenceImages[compareRefIndex] ? (
+        <Dialog open onOpenChange={(open) => { if (!open) setCompareState(null); }}>
+          <DialogContent className="w-[min(94vw,860px)] max-w-[860px] space-y-4">
+            <DialogHeader className="flex-row flex-wrap items-center justify-between gap-3 pr-8">
+              <DialogTitle>编辑前后对比 · 结果 {compareState.index + 1}</DialogTitle>
+              <SegmentedControl
+                label="对比方向"
+                value={compareOrientation}
+                onValueChange={(value) => setCompareOrientation(value as "horizontal" | "vertical")}
+                options={[
+                  { value: "horizontal", label: "左右对比" },
+                  { value: "vertical", label: "上下对比" },
+                ]}
+              />
+            </DialogHeader>
+            {turn.referenceImages.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">选择参考图：</span>
+                {turn.referenceImages.map((refImage, idx) => (
+                  <button
+                    key={`${refImage.name}-${idx}`}
+                    type="button"
+                    onClick={() => setCompareRefIndex(idx)}
+                    className={cn(
+                      "size-10 overflow-hidden rounded-lg border transition-all",
+                      compareRefIndex === idx ? "border-primary ring-2 ring-primary/30" : "border-border opacity-70 hover:opacity-100",
+                    )}
+                    aria-label={`选择参考图 ${idx + 1}`}
+                  >
+                    <img src={refImage.dataUrl} alt="" className="h-full w-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <ImageCompare
+              before={<img src={turn.referenceImages[compareRefIndex].dataUrl} alt="编辑前原图" />}
+              after={<img src={getStoredImageSrc(compareState.image)} alt={`编辑后结果 ${compareState.index + 1}`} />}
+              orientation={compareOrientation}
+              labels={["参考原图", `结果 ${compareState.index + 1}`]}
+              label="拖动分隔线对比编辑前后"
+              aspectRatio={turn.ratio === "16:9" ? "16 / 9" : turn.ratio === "9:16" ? "4 / 5" : turn.ratio === "4:3" ? "4 / 3" : turn.ratio === "3:4" ? "3 / 4" : "1 / 1"}
+              className="max-h-[70vh] w-full"
+            />
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </div>
   );
 });
@@ -499,7 +586,9 @@ type SuccessImageCardProps = {
   conversationId: string;
   image: StoredImage;
   index: number;
+  canCompare: boolean;
   onOpen: (imageId: string) => void;
+  onCompare: (image: StoredImage, index: number) => void;
   onContinueEdit: (conversationId: string, image: StoredImage | StoredReferenceImage) => void;
 };
 
@@ -508,7 +597,9 @@ const SuccessImageCard = memo(function SuccessImageCard({
   conversationId,
   image,
   index,
+  canCompare,
   onOpen,
+  onCompare,
   onContinueEdit,
 }: SuccessImageCardProps) {
   const [dimensions, setDimensions] = useState(() => imageDimensions.get(image.id));
@@ -542,25 +633,37 @@ const SuccessImageCard = memo(function SuccessImageCard({
           </div>
           {imageMeta ? <div className="truncate">{imageMeta}</div> : null}
         </div>
-        <div className="flex items-center gap-1.5 sm:grid sm:grid-cols-2 sm:gap-2">
+        <div className={cn("flex items-center gap-1.5 sm:grid sm:gap-2", canCompare ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
           <Button
             variant="secondary"
             size="sm"
-            className="h-7 w-7 rounded-full px-0 sm:h-8 sm:w-full sm:px-3"
+            className="h-7 w-7 rounded-full px-0 sm:h-8 sm:w-full sm:px-2.5"
             onClick={() => onContinueEdit(conversationId, image)}
             aria-label="加入编辑"
           >
-            <Sparkles className="size-3 sm:size-4" />
+            <Sparkles className="size-3 sm:size-3.5" />
             <span className="hidden sm:inline">加入编辑</span>
           </Button>
+          {canCompare ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 w-7 rounded-full px-0 sm:h-8 sm:w-full sm:px-2.5"
+              onClick={() => onCompare(image, index)}
+              aria-label="对比原图"
+            >
+              <Columns2 className="size-3 sm:size-3.5" />
+              <span className="hidden sm:inline">对比</span>
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
-            className="h-7 w-7 rounded-full px-0 sm:h-8 sm:w-full sm:px-3"
+            className="h-7 w-7 rounded-full px-0 sm:h-8 sm:w-full sm:px-2.5"
             onClick={() => void downloadStoredImage(image, index)}
             aria-label="下载"
           >
-            <Download className="size-3 sm:size-4" />
+            <Download className="size-3 sm:size-3.5" />
             <span className="hidden sm:inline">下载</span>
           </Button>
         </div>
@@ -568,6 +671,12 @@ const SuccessImageCard = memo(function SuccessImageCard({
     </div>
   );
 });
+
+function getTurnStatusDot(status: ImageTurnStatus): "away" | "online" | "busy" {
+  if (status === "queued") return "away";
+  if (status === "generating" || status === "success") return "online";
+  return "busy";
+}
 
 function getTurnStatusLabel(status: ImageTurnStatus) {
   if (status === "queued") {
@@ -593,11 +702,27 @@ const PROGRESS_LABELS: Record<string, string> = {
   receiving_image: "接收图片中",
 };
 
+const PROGRESS_FRACTIONS: Record<string, number> = {
+  getting_account: 0.12,
+  uploading: 0.24,
+  bootstrapping: 0.36,
+  getting_token: 0.48,
+  preparing_conversation: 0.6,
+  starting_generation: 0.72,
+  generating: 0.84,
+  receiving_image: 0.94,
+};
+
 function getProgressLabel(progress?: string) {
   if (!progress) {
     return "生成中";
   }
   return PROGRESS_LABELS[progress] || "生成中";
+}
+
+function getProgressFraction(progress?: string): number | undefined {
+  if (!progress) return undefined;
+  return PROGRESS_FRACTIONS[progress];
 }
 
 function formatElapsed(seconds: number): string {

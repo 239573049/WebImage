@@ -4,10 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, ImageIcon, LoaderCircle, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { Drawer, DrawerContent, useDrawerItem } from "@/components/arc/drawer/drawer";
+import { JsonViewer } from "@/components/arc/json-viewer/json-viewer";
+import SegmentedControl from "@/components/arc/segmented-control/segmented-control";
+import { SelectionToolbar } from "@/components/arc/selection-toolbar/selection-toolbar";
+import { StatusDot } from "@/components/arc/status-dot/status-dot";
 import { DateRangeFilter } from "@/components/date-range-filter";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { ImageThumbnail, getImageThumbnailUrl } from "@/components/image-thumbnail";
-import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { PageEnter } from "@/components/page-enter";
 import { PageHeader } from "@/components/page-header";
 import { PageLoader } from "@/components/page-loader";
@@ -79,7 +83,8 @@ function LogsContent() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deletingItems, setDeletingItems] = useState<SystemLog[]>([]);
-  const detailUrls = getUrls(detailLog);
+  const activeDetailLog = useDrawerItem(detailOpen ? detailLog : null);
+  const detailUrls = getUrls(activeDetailLog ?? detailLog);
   const detailImageUrls = detailUrls.filter(isLocalImageUrl);
   const detailLinkUrls = detailUrls.filter((url) => !isLocalImageUrl(url));
   const detailImages = detailImageUrls.map((url, index) => ({ id: `${index}`, src: url }));
@@ -162,17 +167,19 @@ function LogsContent() {
         description="实时调用指标每 10 秒刷新；下方可按类型和日期查询调用日志、账号操作日志与内容审核日志。"
         actions={
           <>
-            <Select value={type} onValueChange={setType}>
-              <SelectTrigger className="w-[150px]"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={LogType.Call}>调用日志</SelectItem>
-                <SelectItem value={LogType.Account}>账号管理日志</SelectItem>
-                <SelectItem value={LogType.Review}>内容审核日志</SelectItem>
-              </SelectContent>
-            </Select>
+            <SegmentedControl
+              label="日志类型"
+              value={type}
+              onValueChange={setType}
+              options={[
+                { value: LogType.Call, label: "调用日志" },
+                { value: LogType.Account, label: "账号日志" },
+                { value: LogType.Review, label: "审核日志" },
+              ]}
+            />
             <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); }} />
             <Button variant="outline" onClick={clearFilters}>
-              清除筛选条件
+              清除筛选
             </Button>
             <Button onClick={() => void loadLogs()} disabled={isLoading}>
               {isLoading ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}
@@ -248,9 +255,12 @@ function LogsContent() {
                         {isCallLog ? <TableCell className="tabular-nums">{formatDuration(item)}</TableCell> : null}
                         {isCallLog ? (
                           <TableCell>
-                            <AnimatedBadge status={item.detail?.status === "failed" ? "danger" : "success"} size="sm">
-                              {getStatus(item)}
-                            </AnimatedBadge>
+                            <StatusDot
+                              size="sm"
+                              status={item.detail?.status === "failed" ? "busy" : item.detail?.status === "success" ? "online" : "offline"}
+                              label={getStatus(item)}
+                              pulse={false}
+                            />
                           </TableCell>
                         ) : null}
                         {isCallLog ? (
@@ -344,20 +354,44 @@ function LogsContent() {
           ) : null}
         </CardContent>
       </Card>
-      <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
-        <DialogContent className="flex h-[min(88vh,860px)] w-[min(92vw,920px)] flex-col overflow-hidden p-0">
-          <DialogHeader className="shrink-0 border-b border-border px-6 py-5">
-            <DialogTitle>日志详情</DialogTitle>
-          </DialogHeader>
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div className="pointer-events-none sticky bottom-4 z-30 flex justify-center empty:hidden">
+        <div className="pointer-events-auto max-w-full">
+          <SelectionToolbar
+            count={selectedIds.length}
+            prefix="已选 "
+            suffix=" 条日志"
+            clearLabel="取消选择"
+            ariaLabel="日志批量操作"
+            onClear={() => setSelectedIds([])}
+            actions={[
+              {
+                label: "删除所选",
+                icon: <Trash2 className="size-3.5" />,
+                destructive: true,
+                disabled: isDeleting,
+                loading: isDeleting,
+                onClick: () => setDeletingItems(items.filter((item) => selectedSet.has(item.id))),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      <Drawer open={detailOpen} onOpenChange={setDetailOpen}>
+        <DrawerContent
+          title={activeDetailLog ? (typeLabels[activeDetailLog.type] || "日志详情") : "日志详情"}
+          description={activeDetailLog ? `${activeDetailLog.time}${activeDetailLog.summary ? ` · ${activeDetailLog.summary}` : ""}` : undefined}
+          className="!w-[min(94vw,640px)] !max-w-[640px]"
+        >
+          {activeDetailLog ? (
             <div className="space-y-4">
-              <div className="grid gap-3 rounded-2xl border border-border bg-field/50 p-4 text-sm text-foreground/80 md:grid-cols-2">
-                {Object.entries(detailLog?.detail || {})
+              <div className="grid gap-3 rounded-2xl border border-border bg-field/50 p-4 text-sm text-foreground/80 sm:grid-cols-2">
+                {Object.entries(activeDetailLog.detail || {})
                   .filter(([key, value]) => key !== "urls" && typeof value !== "object")
                   .map(([key, value]) => (
                     <div key={key} className="flex items-start justify-between gap-4">
-                      <span className="text-muted-foreground">{key}</span>
-                      <span className="text-right font-medium break-all text-foreground/80">{String(value)}</span>
+                      <span className="shrink-0 text-muted-foreground">{key}</span>
+                      <span className="text-right font-medium break-all text-foreground/85">{String(value)}</span>
                     </div>
                   ))}
               </div>
@@ -371,7 +405,7 @@ function LogsContent() {
                 </div>
               ) : null}
               {detailImageUrls.length ? (
-                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+                <div className="grid gap-3 grid-cols-2 sm:grid-cols-3">
                   {detailImageUrls.map((url, index) => (
                     <button
                       key={url}
@@ -387,13 +421,18 @@ function LogsContent() {
                   ))}
                 </div>
               ) : null}
-              <pre className="max-h-[72vh] overflow-auto rounded-xl border border-border bg-field p-4 font-mono text-xs leading-6 text-foreground/80">
-                {JSON.stringify(detailLog?.detail || {}, null, 2)}
-              </pre>
+              <JsonViewer
+                data={activeDetailLog.detail || {}}
+                rootName="detail"
+                defaultExpandDepth={2}
+                maxHeight={420}
+                label="日志原始 JSON 数据"
+                onCopy={(detail) => toast.success(detail.kind === "path" ? `已复制路径 ${detail.path}` : "已复制字段值")}
+              />
             </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+          ) : null}
+        </DrawerContent>
+      </Drawer>
       <ImageLightbox
         images={detailImages}
         currentIndex={lightboxIndex}

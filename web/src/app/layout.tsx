@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import "@/components/arc/foundation.css";
 import "./globals.css";
 import { AppShell } from "@/components/shell/app-shell";
 import { ThemeScript } from "@/components/theme-script";
@@ -26,7 +27,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN" className="h-dvh overflow-hidden" suppressHydrationWarning>
+    <html lang="zh-CN" data-accent="blue" className="h-dvh overflow-hidden" suppressHydrationWarning>
       <head>
         <ThemeScript />
       </head>

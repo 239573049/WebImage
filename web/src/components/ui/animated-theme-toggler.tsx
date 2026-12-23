@@ -179,7 +179,8 @@ export const AnimatedThemeToggler = ({
     const applyTheme = () => {
       const newTheme = !isDark
       setIsDark(newTheme)
-      document.documentElement.classList.toggle("dark")
+      document.documentElement.classList.toggle("dark", newTheme)
+      document.documentElement.dataset.theme = newTheme ? "dark" : "light"
       document.documentElement.style.colorScheme = newTheme ? "dark" : "light"
       localStorage.setItem("chatgpt2api-theme", newTheme ? "dark" : "light")
     }

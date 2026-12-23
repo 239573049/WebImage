@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronDown, FileArchive, FileText, KeyRound, ListChecks, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { FileArchive, FileText, KeyRound, ListChecks, type LucideIcon } from "lucide-react";
+import { toast } from "sonner";
 
+import { Accordion, type AccordionItem } from "@/components/arc/accordion/accordion";
+import { CodeBlock } from "@/components/arc/code-block/code-block";
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import webConfig from "@/constants/common-env";
@@ -269,6 +273,39 @@ export function ApiDocsCard() {
     };
   }, []);
 
+  const accordionItems = useMemo<AccordionItem[]>(
+    () =>
+      docs.map((item) => {
+        const example = item.example(openAIBaseUrl, displayKey);
+        return {
+          title: `${item.method}  ${item.path}  ·  ${item.title}`,
+          content: (
+            <div className="space-y-4 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={methodBadgeVariant(item.method)}>{item.method}</Badge>
+                <code className="font-mono text-xs text-foreground/85">{item.path}</code>
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-medium text-muted-foreground">输入参数</h3>
+                  <ParamTable rows={item.input} />
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-xs font-medium text-muted-foreground">输出参数</h3>
+                  <ParamTable rows={item.output} />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-xs font-medium text-muted-foreground">调用示例</h3>
+                <CodeBlock code={example} filename={`${item.method} ${item.path}`} language="bash" />
+              </div>
+            </div>
+          ),
+        };
+      }),
+    [openAIBaseUrl, displayKey],
+  );
+
   return (
     <Card>
       <CardHeader className="flex-row items-center gap-3">
@@ -288,62 +325,45 @@ export function ApiDocsCard() {
             { label: "API Key", value: displayKey },
             { label: "请求头", value: `Authorization: Bearer ${displayKey}` },
           ].map((item) => (
-            <div key={item.label} className="space-y-1 rounded-2xl border border-border bg-field/50 px-4 py-3">
-              <div className="text-xs text-muted-foreground">{item.label}</div>
-              <div className="font-mono text-xs break-all text-foreground">{item.value}</div>
+            <div key={item.label} className="flex items-start justify-between gap-3 rounded-2xl border border-border bg-field/50 px-4 py-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs text-muted-foreground">{item.label}</div>
+                <div className="font-mono text-xs break-all text-foreground">{item.value}</div>
+              </div>
+              <CopyButton
+                iconOnly
+                variant="plain"
+                value={item.value}
+                label={`复制${item.label}`}
+                copiedLabel="已复制"
+                errorLabel="失败"
+                className="shrink-0"
+                onCopied={() => toast.success(`${item.label}已复制`)}
+              />
             </div>
           ))}
         </div>
 
         <div className="space-y-2">
-          <div className="text-[13px] font-medium text-foreground/80">常用模型，也可请求 /v1/models 获取</div>
+          <div className="text-[13px] font-medium text-foreground/80">常用模型（点击复制，也可请求 /v1/models 获取）</div>
           <div className="flex flex-wrap gap-2">
             {usableModels.map((model) => (
-              <span key={model} className="rounded-lg border border-border bg-field px-2 py-1 font-mono text-xs text-foreground/80">{model}</span>
+              <button
+                key={model}
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(model);
+                  toast.success(`已复制模型名 ${model}`);
+                }}
+                className="rounded-lg border border-border bg-field px-2.5 py-1 font-mono text-xs text-foreground/80 transition-colors hover:border-border-strong hover:bg-accent hover:text-foreground"
+              >
+                {model}
+              </button>
             ))}
           </div>
         </div>
 
-        <div className="space-y-3">
-          {docs.map((item) => {
-            const Icon = item.icon;
-            const example = item.example(openAIBaseUrl, displayKey);
-            return (
-              <details key={item.path} className="group overflow-hidden rounded-2xl border border-border bg-field/50">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-accent/60">
-                  <span className="flex min-w-0 items-center gap-3">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
-                      <Icon className="size-4" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-foreground">{item.title}</span>
-                        <Badge variant={methodBadgeVariant(item.method)}>{item.method}</Badge>
-                      </span>
-                      <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.path}</span>
-                    </span>
-                  </span>
-                  <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
-                </summary>
-
-                <div className="grid gap-4 px-4 pt-2 pb-4 lg:grid-cols-2">
-                  <div className="space-y-2">
-                    <h3 className="text-[15px] font-semibold tracking-tight">输入参数</h3>
-                    <ParamTable rows={item.input} />
-                  </div>
-                  <div className="space-y-2">
-                    <h3 className="text-[15px] font-semibold tracking-tight">输出参数</h3>
-                    <ParamTable rows={item.output} />
-                  </div>
-                  <div className="space-y-2 lg:col-span-2">
-                    <h3 className="text-[15px] font-semibold tracking-tight">调用示例</h3>
-                    <pre className="overflow-auto rounded-xl border border-border bg-field p-4 font-mono text-xs leading-6 whitespace-pre-wrap break-all text-foreground/80">{example}</pre>
-                  </div>
-                </div>
-              </details>
-            );
-          })}
-        </div>
+        <Accordion items={accordionItems} defaultOpen={4} />
       </CardContent>
     </Card>
   );

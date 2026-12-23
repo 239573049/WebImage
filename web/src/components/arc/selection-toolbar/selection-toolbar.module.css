@@ -1,0 +1,19 @@
+.bar { display: inline-flex; max-width: 100%; min-height: 46px; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 5px 6px 5px 14px; background: var(--surface-raised); box-shadow: var(--shadow-raised); color: var(--foreground); transform-origin: 50% 100%; }
+.count { position: relative; flex: 0 0 auto; color: var(--text-secondary); font-size: var(--text-xs); white-space: nowrap; }
+.countRow { display: inline-flex; align-items: baseline; white-space: pre; }
+.countNumber, .words { display: inline-grid; }
+.countNumber { min-width: 1ch; color: var(--accent); font-weight: 500; font-variant-numeric: tabular-nums; }
+.countNumber > *, .words > * { grid-area: 1 / 1; }
+.reserve { visibility: hidden; }
+.divider { width: 1px; height: 20px; flex: 0 0 auto; background: var(--border); }
+.actions { display: flex; min-width: 0; align-items: center; gap: 2px; }
+.actionIcon { display: inline-flex; align-items: center; color: currentColor; }
+.actions .destructive { color: var(--danger); }
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Narrow: the count and clear share the top row, and the actions take the full row below. */
+@media (max-width: 520px) { .bar { flex-wrap: wrap; width: 100%; }.count { flex: 1 1 auto; min-width: 0; }.divider { display: none; }.actions { flex: 1 0 100%; flex-wrap: wrap; border-top: 1px solid var(--border-subtle); padding-top: 4px; }.actions button { flex: 1 1 auto; padding-inline: 6px; }.clear { order: 1; }.actions { order: 2; } }
+
+:root .bar { padding-block: 6px; }
+:root .bar button { border-radius: max(8px, calc(var(--radius-panel) - 6px)); }
+:root .countNumber { color: var(--link-accent); }

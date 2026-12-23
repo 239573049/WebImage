@@ -1,7 +1,9 @@
 "use client";
-import { ArrowUp, ChevronDown, ImagePlus, Info, LoaderCircle, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ImagePlus, Info, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
 
+import { MorphLoader } from "@/components/arc/morph-loader/morph-loader";
+import SegmentedControl from "@/components/arc/segmented-control/segmented-control";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -324,9 +326,10 @@ export const ImageComposer = memo(function ImageComposer({
                     <span className="hidden sm:inline">剩余额度 </span>{availableQuota}
                   </Badge>
                   {activeTaskCount > 0 && (
-                    <Badge variant="warning" className="shrink-0 gap-1 px-2 py-1 text-[10px] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs">
-                      <LoaderCircle className="size-3 animate-spin" />
-                      {activeTaskCount}<span className="hidden sm:inline"> 个任务处理中</span>
+                    <Badge variant="warning" className="shrink-0 gap-1.5 px-2.5 py-1 text-[10px] sm:px-3 sm:py-2 sm:text-xs">
+                      <MorphLoader variant="dots" size={14} tone={false} decorative />
+                      <span className="tabular-nums">{activeTaskCount}</span>
+                      <span className="hidden sm:inline">个任务处理中</span>
                     </Badge>
                   )}
                   <div className="relative flex h-9 min-w-0 shrink items-center rounded-full bg-transparent text-[11px] sm:h-auto sm:shrink-0 sm:text-[13px]">
@@ -398,26 +401,13 @@ export const ImageComposer = memo(function ImageComposer({
                         </div>
                         <div className="mb-3">
                           <div className="mb-2 text-sm font-medium text-foreground">质量</div>
-                          <div className="grid grid-cols-4 gap-2">
-                            {qualityOptions.map((option) => {
-                              const active = option.value === imageQuality;
-                              return (
-                                <button
-                                  key={option.value}
-                                  type="button"
-                                  className={cn(
-                                    "h-9 cursor-pointer rounded-full border text-sm text-foreground transition-colors hover:bg-field-hover",
-                                    active
-                                      ? "border-primary bg-primary/10 text-foreground"
-                                      : "border-border bg-field",
-                                  )}
-                                  onClick={() => onImageQualityChange(option.value)}
-                                >
-                                  {option.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <SegmentedControl
+                            label="图像质量"
+                            fullWidth
+                            value={imageQuality}
+                            onValueChange={onImageQualityChange}
+                            options={qualityOptions}
+                          />
                         </div>
                         <div className="mb-3">
                           <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">

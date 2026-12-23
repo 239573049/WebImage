@@ -4,9 +4,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Box,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
   Download,
   HeartPulse,
   Link2,
@@ -16,12 +13,17 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  X,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import Link from "next/link";
 import { toast } from "sonner";
 
+import { ConfirmPopover } from "@/components/arc/confirm-popover/confirm-popover";
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { Pagination } from "@/components/arc/pagination/pagination";
+import { SelectionToolbar } from "@/components/arc/selection-toolbar/selection-toolbar";
+import { SplitBar, type SplitSegment } from "@/components/arc/split-bar/split-bar";
+import { StatusDot, type StatusDotStatus } from "@/components/arc/status-dot/status-dot";
 import { AnimatedNumber } from "@/components/motion/animated-number";
 import { PageEnter } from "@/components/page-enter";
 import { PageLoader } from "@/components/page-loader";
@@ -72,7 +74,7 @@ import {
   type ProxyPoolPayload,
   type RefreshProgressResponse,
 } from "@/lib/api";
-import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
+import { SPRING_LAYOUT } from "@/lib/ease";
 import {
   getProxyHealthMeta,
   isProxyUnavailable,
@@ -116,6 +118,13 @@ const statusTextClass: Record<AccountStatus, string> = {
   禁用: "text-muted-foreground",
 };
 
+const statusDotPreset: Record<AccountStatus, StatusDotStatus> = {
+  正常: "online",
+  限流: "away",
+  异常: "busy",
+  禁用: "offline",
+};
+
 const healthStateLabel: Record<string, string> = {
   healthy: "健康",
   degraded: "降级",
@@ -123,10 +132,6 @@ const healthStateLabel: Record<string, string> = {
   open: "熔断",
   half_open: "半开",
 };
-
-// 底部批量操作条是反色底（浅色主题深底、深色主题弹层底），按钮颜色要跟着反过来
-const bulkButtonClass =
-  "h-7 rounded-lg px-2.5 text-background hover:bg-background/10 hover:text-background dark:text-popover-foreground dark:hover:bg-white/10 dark:hover:text-popover-foreground";
 
 const emptySummary = { total: 0, active: 0, limited: 0, abnormal: 0, disabled: 0, quota: 0 };
 const emptyStatusCounts: AccountPageResponse["status_counts"] = { all: 0, 正常: 0, 限流: 0, 异常: 0, 禁用: 0 };
@@ -999,6 +1004,16 @@ function AccountsPageContent() {
     };
   }, [activity]);
 
+  const poolSegments = useMemo<SplitSegment[]>(
+    () => [
+      { id: "正常", label: "正常", value: liveSummary.active, color: "var(--success)" },
+      { id: "限流", label: "限流", value: liveSummary.limited, color: "var(--warning)" },
+      { id: "异常", label: "异常", value: liveSummary.abnormal, color: "var(--danger)" },
+      { id: "禁用", label: "禁用", value: liveSummary.disabled, color: "var(--text-muted)" },
+    ],
+    [liveSummary.active, liveSummary.limited, liveSummary.abnormal, liveSummary.disabled],
+  );
+
   const someCurrentSelected =
     !allCurrentSelected && currentRows.some((row) => selectedIds.includes(row.access_token));
   const isBusy = isLoading || isRefreshing || isDeleting;
@@ -1206,6 +1221,17 @@ function AccountsPageContent() {
         </DialogContent>
       </Dialog>
 
+      {liveSummary.total > 0 ? (
+        <SplitBar
+          title="号池状态分布"
+          description="悬停分段查看具体账号数与占比，点击图例可隐藏对比"
+          segments={poolSegments}
+          unit="个账号"
+          totalLabel="号池总计"
+          locale="zh-CN"
+        />
+      ) : null}
+
       <Card className="overflow-hidden">
         <CardContent className="p-0">
           <div className="flex flex-col border-b border-border lg:flex-row lg:items-center lg:justify-between lg:pr-2.5">
@@ -1249,16 +1275,23 @@ function AccountsPageContent() {
 
             <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 lg:p-0">
               {statusFilter === "异常" && serverStatusCounts.异常 > 0 ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive hover:text-destructive"
-                  onClick={() => void handleDeleteAbnormal()}
+                <ConfirmPopover
+                  tone="danger"
+                  align="end"
+                  icon={<Trash2 className="size-3.5" />}
+                  title={`移除全部 ${serverStatusCounts.异常} 个异常账号？`}
+                  description="删除后无法恢复，也无法再对这些账号尝试密码恢复登录。"
+                  confirmLabel="确认移除"
+                  cancelLabel="取消"
+                  pendingLabel="移除中"
+                  successLabel="已移除"
+                  errorTitle="移除失败"
+                  retryLabel="重试"
                   disabled={isDeleting}
+                  onConfirm={handleDeleteAbnormal}
                 >
-                  {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
                   移除全部异常
-                </Button>
+                </ConfirmPopover>
               ) : null}
               <SearchInput
                 size="sm"
@@ -1376,25 +1409,27 @@ function AccountsPageContent() {
                             <span className="truncate text-foreground" title={account.email ?? undefined}>
                               {label}
                             </span>
-                            <button
-                              type="button"
-                              aria-label="复制 token"
-                              title="复制 token"
-                              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(account.access_token);
-                                toast.success("token 已复制");
-                              }}
-                            >
-                              <Copy className="size-3.5" />
-                            </button>
+                            <span className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                              <CopyButton
+                                iconOnly
+                                variant="plain"
+                                value={account.access_token}
+                                label="复制 token"
+                                copiedLabel="已复制"
+                                errorLabel="失败"
+                                className="!size-6 !min-h-6 !min-w-6 !p-0"
+                                onCopied={() => toast.success("token 已复制")}
+                              />
+                            </span>
                           </div>
                         </td>
                         <td>
-                          <span className={cn("inline-flex items-center gap-1.5", statusTextClass[account.status])}>
-                            <span aria-hidden="true" className={cn("size-1.5 rounded-full", statusDotClass[account.status])} />
-                            {account.status}
-                          </span>
+                          <StatusDot
+                            size="sm"
+                            status={statusDotPreset[account.status]}
+                            label={account.status}
+                            pulse={account.status === "正常" && inflight > 0}
+                          />
                         </td>
                         <td>
                           {displayAccountType(account)}
@@ -1507,7 +1542,7 @@ function AccountsPageContent() {
                 ? "共 0 条"
                 : `${startIndex + 1}–${Math.min(startIndex + Number(pageSize), total)} 条，共 ${total} 条`}
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={pageSize}
                 onValueChange={(value) => {
@@ -1515,7 +1550,7 @@ function AccountsPageContent() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger aria-label="每页条数" className="h-7 w-[92px] rounded-md px-2 text-xs">
+                <SelectTrigger aria-label="每页条数" className="h-8 w-[92px] rounded-md px-2 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1525,127 +1560,57 @@ function AccountsPageContent() {
                   <SelectItem value="100">100 / 页</SelectItem>
                 </SelectContent>
               </Select>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                className="size-7 rounded-md"
-                aria-label="上一页"
-                disabled={safePage <= 1}
-                onClick={() => setPage((prev) => Math.max(1, prev - 1))}
-              >
-                <ChevronLeft className="size-3.5" />
-              </Button>
-              {paginationItems.map((item, index) =>
-                item === "..." ? (
-                  <span key={`ellipsis-${index}`} className="px-1">
-                    ...
-                  </span>
-                ) : (
-                  <Button
-                    key={item}
-                    variant={item === safePage ? "default" : "ghost"}
-                    size="sm"
-                    className="h-7 min-w-7 rounded-md px-2 text-xs"
-                    aria-current={item === safePage ? "page" : undefined}
-                    onClick={() => setPage(item)}
-                  >
-                    {item}
-                  </Button>
-                ),
-              )}
-              <Button
-                variant="outline"
-                size="icon-sm"
-                className="size-7 rounded-md"
-                aria-label="下一页"
-                disabled={safePage >= pageCount}
-                onClick={() => setPage((prev) => Math.min(pageCount, prev + 1))}
-              >
-                <ChevronRight className="size-3.5" />
-              </Button>
+              <Pagination page={safePage} pageCount={pageCount} onPageChange={setPage} label="账号分页" />
             </div>
           </div>
         </CardContent>
       </Card>
 
-      {/* 批量操作：勾选后浮在内容区底部；列表较短时就跟在表格下面 */}
+      {/* 批量操作：Arc Pro SelectionToolbar，勾选后浮在内容区底部 */}
       <div className="pointer-events-none sticky bottom-4 z-30 flex justify-center empty:hidden">
-        <AnimatePresence>
-          {selectedTokens.length > 0 ? (
-            <motion.div
-              key="bulk-actions"
-              role="toolbar"
-              aria-label="批量操作"
-              initial={{ opacity: 0, y: 12, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 12, scale: 0.98 }}
-              transition={{ duration: 0.2, ease: EASE_OUT }}
-              className="pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-border-strong bg-foreground p-1 text-background shadow-overlay dark:bg-popover dark:text-popover-foreground"
-            >
-              <span className="px-2.5 text-[13px] whitespace-nowrap text-background/60 dark:text-muted-foreground">
-                已选{" "}
-                <span className="font-semibold text-background tabular-nums dark:text-popover-foreground">
-                  {selectedTokens.length}
-                </span>{" "}
-                项
-              </span>
-              <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-background/15 dark:bg-border-strong" />
-              <Button
-                variant="ghost"
-                size="sm"
-                className={bulkButtonClass}
-                onClick={() => void handleRefreshAccounts(selectedTokens)}
-                disabled={isRefreshing}
-              >
-                {isRefreshing ? <LoaderCircle className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                刷新额度
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className={bulkButtonClass}
-                onClick={() => void handleReLogin(selectedTokens)}
-                disabled={isRelogining}
-                title="尝试密码登录恢复选中的异常账号"
-              >
-                {isRelogining ? <LoaderCircle className="size-4 animate-spin" /> : <LogIn className="size-4" />}
-                尝试恢复
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className={bulkButtonClass}
-                onClick={() => void handleResetHealth(selectedTokens)}
-                disabled={isResettingHealth}
-                title="清除选中账号的健康分/熔断状态，立即重新参与图片调度"
-              >
-                {isResettingHealth ? <LoaderCircle className="size-4 animate-spin" /> : <HeartPulse className="size-4" />}
-                重置健康
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className={cn(bulkButtonClass, "text-destructive hover:text-destructive dark:text-destructive dark:hover:text-destructive")}
-                onClick={() => void handleDeleteTokens(selectedTokens)}
-                disabled={isDeleting}
-              >
-                {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                删除
-              </Button>
-              <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-background/15 dark:bg-border-strong" />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className={cn(bulkButtonClass, "size-7 px-0 text-background/60 dark:text-muted-foreground")}
-                aria-label="取消选择"
-                title="取消选择"
-                onClick={() => setSelectedIds([])}
-              >
-                <X className="size-4" />
-              </Button>
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
+        <div className="pointer-events-auto max-w-full">
+          <SelectionToolbar
+            count={selectedTokens.length}
+            prefix="已选 "
+            suffix=" 个账号"
+            clearLabel="取消选择"
+            ariaLabel="账号批量操作"
+            onClear={() => setSelectedIds([])}
+            actions={[
+              {
+                label: "刷新额度",
+                icon: <RefreshCw className="size-3.5" />,
+                loading: isRefreshing,
+                disabled: isRefreshing,
+                onClick: () => void handleRefreshAccounts(selectedTokens),
+              },
+              {
+                label: "尝试恢复",
+                icon: <LogIn className="size-3.5" />,
+                loading: isRelogining,
+                disabled: isRelogining,
+                title: "尝试密码登录恢复选中的异常账号",
+                onClick: () => void handleReLogin(selectedTokens),
+              },
+              {
+                label: "重置健康",
+                icon: <HeartPulse className="size-3.5" />,
+                loading: isResettingHealth,
+                disabled: isResettingHealth,
+                title: "清除选中账号的健康分/熔断状态，立即重新参与图片调度",
+                onClick: () => void handleResetHealth(selectedTokens),
+              },
+              {
+                label: "删除",
+                icon: <Trash2 className="size-3.5" />,
+                destructive: true,
+                loading: isDeleting,
+                disabled: isDeleting,
+                onClick: () => void handleDeleteTokens(selectedTokens),
+              },
+            ]}
+          />
+        </div>
       </div>
     </PageEnter>
   );

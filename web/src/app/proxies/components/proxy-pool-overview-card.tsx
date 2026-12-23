@@ -1,9 +1,12 @@
 "use client";
 
-import { LoaderCircle, Network } from "lucide-react";
+import { useMemo } from "react";
+import { Network } from "lucide-react";
 
+import { MorphLoader } from "@/components/arc/morph-loader/morph-loader";
+import { SplitBar, type SplitSegment } from "@/components/arc/split-bar/split-bar";
+import { StatusDot } from "@/components/arc/status-dot/status-dot";
 import { AnimatedNumber } from "@/components/motion/animated-number";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import type { ProxyPoolSummary } from "@/lib/api";
@@ -39,8 +42,20 @@ function SummaryTile({ label, value, tone }: { label: string; value: number | nu
   );
 }
 
-/** 代理池总开关 + 汇总数字 */
+/** 代理池总开关 + 汇总数字 + 健康分布 SplitBar */
 export function ProxyPoolOverviewCard({ enabled, summary, isSaving, disabled, onToggle }: ProxyPoolOverviewCardProps) {
+  const healthSegments = useMemo<SplitSegment[]>(() => {
+    if (!summary || summary.total <= 0) return [];
+    const healthy = Math.max(0, summary.healthy);
+    const unhealthy = Math.max(0, summary.unhealthy);
+    const other = Math.max(0, summary.total - healthy - unhealthy);
+    return [
+      { id: "healthy", label: "健康", value: healthy, color: "var(--success)" },
+      { id: "unhealthy", label: "异常", value: unhealthy, color: "var(--danger)" },
+      { id: "other", label: "待探测/禁用", value: other, color: "var(--text-muted)" },
+    ];
+  }, [summary]);
+
   return (
     <Card className="min-w-0 overflow-hidden">
       <CardHeader className="flex-row items-start justify-between gap-4">
@@ -49,25 +64,45 @@ export function ProxyPoolOverviewCard({ enabled, summary, isSaving, disabled, on
             <Network className="size-4" />
           </div>
           <div className="min-w-0 space-y-1">
-            <CardTitle className="flex flex-wrap items-center gap-2">
+            <CardTitle className="flex flex-wrap items-center gap-2.5">
               启用代理池
-              <Badge variant={enabled ? "success" : "secondary"}>{enabled ? "已开启" : "未开启"}</Badge>
+              <span className="inline-flex items-center rounded-full border border-border bg-field px-2.5 py-0.5">
+                <StatusDot
+                  size="sm"
+                  status={enabled ? "online" : "offline"}
+                  label={enabled ? "已开启" : "未开启"}
+                  pulse={enabled}
+                />
+              </span>
             </CardTitle>
             <CardDescription>{POOL_HINT}</CardDescription>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2 pt-0.5">
-          {isSaving ? <LoaderCircle className="size-4 animate-spin text-muted-foreground" /> : null}
+          {isSaving ? <MorphLoader variant="ring" size={16} tone={false} decorative /> : null}
           <Switch checked={enabled} onCheckedChange={onToggle} disabled={disabled || isSaving} aria-label="启用代理池" />
         </div>
       </CardHeader>
-      <CardContent className="grid grid-cols-2 gap-px bg-border p-0 sm:grid-cols-3 2xl:grid-cols-6">
-        <SummaryTile label="代理总数" value={summary?.total ?? null} />
-        <SummaryTile label="已启用" value={summary?.enabled ?? null} />
-        <SummaryTile label="健康" value={summary?.healthy ?? null} tone="success" />
-        <SummaryTile label="异常" value={summary?.unhealthy ?? null} tone="danger" />
-        <SummaryTile label="已绑定账号" value={summary?.bound_accounts ?? null} />
-        <SummaryTile label="未绑定账号" value={summary?.unbound_accounts ?? null} tone={enabled ? "warning" : undefined} />
+      <CardContent className="p-0">
+        <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 2xl:grid-cols-6">
+          <SummaryTile label="代理总数" value={summary?.total ?? null} />
+          <SummaryTile label="已启用" value={summary?.enabled ?? null} />
+          <SummaryTile label="健康" value={summary?.healthy ?? null} tone="success" />
+          <SummaryTile label="异常" value={summary?.unhealthy ?? null} tone="danger" />
+          <SummaryTile label="已绑定账号" value={summary?.bound_accounts ?? null} />
+          <SummaryTile label="未绑定账号" value={summary?.unbound_accounts ?? null} tone={enabled ? "warning" : undefined} />
+        </div>
+        {healthSegments.length > 0 ? (
+          <div className="border-t border-border p-4">
+            <SplitBar
+              segments={healthSegments}
+              unit="个代理"
+              totalLabel="代理健康分布"
+              locale="zh-CN"
+              className="!border-0 !bg-transparent !p-0 !shadow-none"
+            />
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

@@ -1,8 +1,8 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
 import { PanelLeft, Search } from "lucide-react";
 
+import { Kbd } from "@/components/arc/kbd/kbd";
 import { AnimatedSidebarTrigger } from "@/components/motion/animated-sidebar";
 import { Tooltip } from "@/components/motion/tooltip";
 import { GITHUB_URL } from "@/components/shell/brand";
@@ -10,16 +10,6 @@ import { findNavLink, type NavEntry } from "@/components/shell/nav-config";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { VersionReleaseDialog } from "@/components/version-release-dialog";
 import { cn } from "@/lib/utils";
-
-const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
-
-function useShortcutLabel() {
-  return useSyncExternalStore(
-    () => () => {},
-    () => (isMac() ? "⌘K" : "Ctrl K"),
-    () => "⌘K",
-  );
-}
 
 const iconButtonClass =
   "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-4";
@@ -33,7 +23,6 @@ type TopBarProps = {
 /** 悬浮顶栏：侧栏开关 + 当前页面 + 搜索（⌘K）+ 主题 / GitHub / 版本 */
 export function TopBar({ nav, pathname, onOpenSearch }: TopBarProps) {
   const current = findNavLink(nav, pathname);
-  const shortcut = useShortcutLabel();
 
   return (
     <div className="shrink-0 px-3 pt-3 md:pr-4 md:pl-3">
@@ -46,7 +35,7 @@ export function TopBar({ nav, pathname, onOpenSearch }: TopBarProps) {
           <PanelLeft aria-hidden="true" className="size-4" />
         </AnimatedSidebarTrigger>
         <span aria-hidden="true" className="hidden h-5 w-px bg-border sm:block" />
-        <div className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-foreground">
+        <div className="min-w-0 flex-1 truncate text-[15px] font-medium tracking-tight text-foreground">
           {current?.label ?? ""}
         </div>
 
@@ -57,9 +46,7 @@ export function TopBar({ nav, pathname, onOpenSearch }: TopBarProps) {
         >
           <Search aria-hidden="true" className="size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate">搜索页面或操作…</span>
-          <kbd className="rounded-md border border-border bg-background/60 px-1.5 py-0.5 font-sans text-[11px] font-medium text-muted-foreground">
-            {shortcut}
-          </kbd>
+          <Kbd keys="mod+k" size="sm" listen />
         </button>
 
         <div className="flex items-center gap-0.5 rounded-full border border-border bg-field p-0.5">
