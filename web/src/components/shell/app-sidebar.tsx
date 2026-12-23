@@ -1,7 +1,7 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import { ChevronsUpDown, Frame, LogOut, X } from "lucide-react";
+import { useState } from "react";
+import { ChevronsUpDown, LogOut, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/arc/copy-button/copy-button";
@@ -39,7 +39,6 @@ type AppSidebarProps = {
   pathname: string;
   session: StoredAuthSession;
   baseUrl: string;
-  onOpenCanvas?: () => void;
   onLogout: () => void;
 };
 
@@ -47,7 +46,7 @@ function initialOf(text: string) {
   return (text.trim()[0] || "?").toUpperCase();
 }
 
-export function AppSidebar({ nav, pathname, session, baseUrl, onOpenCanvas, onLogout }: AppSidebarProps) {
+export function AppSidebar({ nav, pathname, session, baseUrl, onLogout }: AppSidebarProps) {
   const { isMobile, state } = useAnimatedSidebar();
   const collapsed = !isMobile && state === "collapsed";
   const currentPath = normalizePath(pathname);
@@ -92,31 +91,21 @@ export function AppSidebar({ nav, pathname, session, baseUrl, onOpenCanvas, onLo
         <AnimatedSidebarGroup className="px-0">
           <AnimatedSidebarGroupLabel>导航</AnimatedSidebarGroupLabel>
           <AnimatedSidebarMenu>
-            {nav.map((entry, index) => {
+            {nav.map((entry) => {
               if (entry.kind === "link") {
                 const Icon = entry.icon;
                 const active = currentPath === entry.href;
                 return (
-                  <Fragment key={entry.href}>
-                    <AnimatedSidebarMenuItem>
-                      <AnimatedSidebarMenuButton
-                        href={entry.href}
-                        isActive={active}
-                        icon={<Icon className="size-[18px]" />}
-                        className={cn(active && activeItemClass)}
-                      >
-                        {entry.label}
-                      </AnimatedSidebarMenuButton>
-                    </AnimatedSidebarMenuItem>
-                    {/* 无限画布入口紧跟在第一项（生图）后面，和原来的位置一致 */}
-                    {index === 0 && onOpenCanvas ? (
-                      <AnimatedSidebarMenuItem>
-                        <AnimatedSidebarMenuButton icon={<Frame className="size-[18px]" />} onSelect={onOpenCanvas}>
-                          无限画布
-                        </AnimatedSidebarMenuButton>
-                      </AnimatedSidebarMenuItem>
-                    ) : null}
-                  </Fragment>
+                  <AnimatedSidebarMenuItem key={entry.href}>
+                    <AnimatedSidebarMenuButton
+                      href={entry.href}
+                      isActive={active}
+                      icon={<Icon className="size-[18px]" />}
+                      className={cn(active && activeItemClass)}
+                    >
+                      {entry.label}
+                    </AnimatedSidebarMenuButton>
+                  </AnimatedSidebarMenuItem>
                 );
               }
 
