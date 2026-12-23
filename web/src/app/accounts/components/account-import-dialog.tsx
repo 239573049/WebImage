@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
 import {
   ArrowLeft,
+  CheckCircle2,
   Copy,
   ExternalLink,
   FileJson,
@@ -13,10 +14,14 @@ import {
   LoaderCircle,
   LogIn,
   ServerCog,
+  ShieldCheck,
+  Square,
   Upload,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -30,11 +35,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  cancelBatchOAuthJob,
   createAccounts,
+  fetchBatchOAuthJob,
   finishOAuthLogin,
+  startBatchOAuthLogin,
   startOAuthLogin,
   type Account,
   type AccountImportPayload,
+  type BatchOAuthJob,
   type OAuthLoginStartResponse,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -45,13 +54,22 @@ import {
   getCodexAuthAccount,
   getSessionAccessToken,
   mergeSub2ApiResults,
+  parseBatchAutoAuthText,
   parseSub2ApiExport,
   parseSub2ApiText,
   splitTokens,
   type Sub2ApiParseResult,
 } from "./account-import-parsers";
 
-type ImportMethod = "menu" | "token" | "session" | "codex-auth" | "account-json" | "sub2api-json" | "oauth";
+type ImportMethod =
+  | "menu"
+  | "batch-oauth"
+  | "token"
+  | "session"
+  | "codex-auth"
+  | "account-json"
+  | "sub2api-json"
+  | "oauth";
 
 type AccountImportDialogProps = {
   disabled?: boolean;
@@ -82,6 +100,7 @@ function readFileAsText(file: File) {
 
 const METHOD_TITLES: Record<ImportMethod, string> = {
   menu: "导入账户",
+  "batch-oauth": "批量自动授权（账号密码 + 2FA）",
   token: "导入 Access Token",
   session: "导入 Session JSON",
   "codex-auth": "导入 Codex 认证 JSON",
@@ -92,6 +111,7 @@ const METHOD_TITLES: Record<ImportMethod, string> = {
 
 const METHOD_DESCRIPTIONS: Record<ImportMethod, string> = {
   menu: "选择一种导入方式。导入成功后会自动拉取邮箱、类型和额度。",
+  "batch-oauth": "支持「帐户----密码----2fa」或「帐户----密码----2fa----at」，自动走完整 OAuth + 2FA 授权获取 refresh_token 并入池。",
   token: "支持手动粘贴或从 TXT 文件导入，一行一个 Token。",
   session: "粘贴完整 Session JSON，系统会自动提取 accessToken。",
   "codex-auth": "粘贴 Codex 认证 JSON，系统会按 codex 来源导入。",
@@ -147,12 +167,54 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
   const [oauthSession, setOauthSession] = useState<OAuthLoginStartResponse | null>(null);
   const [oauthCallbackInput, setOauthCallbackInput] = useState("");
   const [oauthStarting, setOauthStarting] = useState(false);
+  const [batchOauthInput, setBatchOauthInput] = useState("");
+  const [batchConcurrency, setBatchConcurrency] = useState(2);
+  const [batchJob, setBatchJob] = useState<BatchOAuthJob | null>(null);
+  const [batchStarting, setBatchStarting] = useState(false);
+  const [batchCancelling, setBatchCancelling] = useState(false);
 
   const txtInputRef = useRef<HTMLInputElement | null>(null);
+  const batchTxtInputRef = useRef<HTMLInputElement | null>(null);
   const accountJsonInputRef = useRef<HTMLInputElement | null>(null);
   const sub2apiJsonInputRef = useRef<HTMLInputElement | null>(null);
+  const batchRawByEmailRef = useRef<Map<string, string>>(new Map());
+  const batchNotifiedJobIdRef = useRef<string>("");
 
   const sub2apiTextPreview = useMemo(() => parseSub2ApiText(sub2apiJsonInput), [sub2apiJsonInput]);
+  const batchOauthPreview = useMemo(() => parseBatchAutoAuthText(batchOauthInput), [batchOauthInput]);
+
+  useEffect(() => {
+    if (!batchJob || batchJob.done) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const { job } = await fetchBatchOAuthJob(batchJob.job_id);
+        if (cancelled) return;
+        setBatchJob(job);
+        if (job.done && batchNotifiedJobIdRef.current !== job.job_id) {
+          batchNotifiedJobIdRef.current = job.job_id;
+          if (job.succeeded > 0) {
+            onImported([]);
+          }
+          if (job.failed > 0) {
+            toast.error(`批量授权结束：成功 ${job.succeeded} 个，失败 ${job.failed} 个`);
+          } else if (job.status === "cancelled") {
+            toast.info(`批量授权已取消：成功 ${job.succeeded} 个，取消 ${job.cancelled} 个`);
+          } else {
+            toast.success(`批量授权全部完成：新增 ${job.added} 个，更新 ${job.updated} 个`);
+          }
+        }
+      } catch {
+        // 轮询瞬时抖动忽略，下一次重试
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [batchJob, onImported]);
 
   const resetState = () => {
     setMethod("menu");
@@ -166,6 +228,13 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
     setOauthSession(null);
     setOauthCallbackInput("");
     setOauthStarting(false);
+    setBatchOauthInput("");
+    setBatchConcurrency(2);
+    setBatchJob(null);
+    setBatchStarting(false);
+    setBatchCancelling(false);
+    batchRawByEmailRef.current.clear();
+    batchNotifiedJobIdRef.current = "";
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -210,6 +279,89 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
 
   const handleImportTokenText = async () => {
     await submitTokens(splitTokens(tokenInput), "Access Token 导入完成");
+  };
+
+  const handleBatchTxtSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const content = await readFileAsText(file);
+      const parsed = parseBatchAutoAuthText(content);
+      if (parsed.entries.length === 0) {
+        toast.error("TXT 文件里没有识别到有效账号行");
+        return;
+      }
+      setBatchOauthInput((prev) => {
+        const trimmed = prev.trim();
+        return trimmed ? `${trimmed}\n${content.trim()}` : content.trim();
+      });
+      toast.success(`已从 ${file.name} 读取 ${parsed.entries.length} 个待授权账号`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "读取 TXT 文件失败";
+      toast.error(message);
+    }
+  };
+
+  const handleStartBatchOAuth = async () => {
+    if (batchOauthPreview.entries.length === 0) {
+      toast.error("请至少填写一条有效账号（格式：帐户----密码----2fa）");
+      return;
+    }
+    setBatchStarting(true);
+    try {
+      batchRawByEmailRef.current = new Map(
+        batchOauthPreview.entries.map((item) => [item.email.toLowerCase(), item.rawLine]),
+      );
+      batchNotifiedJobIdRef.current = "";
+      const { job } = await startBatchOAuthLogin({
+        text: batchOauthInput,
+        concurrency: batchConcurrency,
+      });
+      setBatchJob(job);
+      toast.success(`已启动批量自动授权，共 ${job.total} 个账号`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "启动批量自动授权失败";
+      toast.error(message);
+    } finally {
+      setBatchStarting(false);
+    }
+  };
+
+  const handleCancelBatchOAuth = async () => {
+    if (!batchJob || batchJob.done) return;
+    setBatchCancelling(true);
+    try {
+      const { job } = await cancelBatchOAuthJob(batchJob.job_id);
+      setBatchJob(job);
+      toast.info("已发送取消信号，排队中的账号将停止执行");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "取消任务失败";
+      toast.error(message);
+    } finally {
+      setBatchCancelling(false);
+    }
+  };
+
+  const handleCopyFailedBatchLines = async () => {
+    if (!batchJob) return;
+    const failedLines = batchJob.results
+      .filter((item) => item.status === "failed" || item.status === "cancelled")
+      .map((item) => batchRawByEmailRef.current.get(item.email.toLowerCase()) ?? item.email);
+    if (failedLines.length === 0) {
+      toast.info("没有失败或取消的账号");
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(failedLines.join("\n"));
+        toast.success(`已复制 ${failedLines.length} 条失败/取消账号原始行`);
+      } else {
+        toast.error("当前环境不支持自动复制");
+      }
+    } catch {
+      toast.error("复制失败");
+    }
   };
 
   // 起授权：拿 authorize URL，立刻在新窗口打开，方便用户登录
@@ -470,6 +622,228 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
   };
 
   const renderMethodBody = () => {
+    if (method === "batch-oauth") {
+      if (batchJob) {
+        const percent = batchJob.total > 0 ? Math.round((batchJob.processed / batchJob.total) * 100) : 0;
+        const failedOrCancelledCount = batchJob.failed + batchJob.cancelled;
+
+        return (
+          <div className="space-y-4">
+            <div className="space-y-2 rounded-2xl border border-border bg-field/50 p-4">
+              <div className="flex items-center justify-between text-sm">
+                <span className="font-medium text-foreground">
+                  {batchJob.done
+                    ? batchJob.status === "cancelled"
+                      ? "批量授权已取消"
+                      : "批量授权已完成"
+                    : "正在自动执行 OAuth + 2FA 授权..."}
+                </span>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {batchJob.processed} / {batchJob.total} ({percent}%)
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                <div
+                  className="h-full rounded-full bg-primary transition-all duration-300"
+                  style={{ width: `${percent}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1 text-xs">
+                <Badge variant="outline" className="text-success">
+                  成功 {batchJob.succeeded}（新增 {batchJob.added} / 更新 {batchJob.updated}）
+                </Badge>
+                {batchJob.failed > 0 ? (
+                  <Badge variant="outline" className="text-destructive">
+                    失败 {batchJob.failed}
+                  </Badge>
+                ) : null}
+                {batchJob.cancelled > 0 ? (
+                  <Badge variant="outline" className="text-muted-foreground">
+                    已取消 {batchJob.cancelled}
+                  </Badge>
+                ) : null}
+                <Badge variant="secondary">并发 {batchJob.concurrency}</Badge>
+              </div>
+            </div>
+
+            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+              {batchJob.results.map((item) => (
+                <div
+                  key={`${item.index}-${item.email}`}
+                  className="flex items-start justify-between gap-3 rounded-xl border border-border bg-card/70 px-3 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 font-mono text-foreground">
+                      {item.status === "success" ? (
+                        <CheckCircle2 className="size-3.5 shrink-0 text-success" />
+                      ) : item.status === "failed" ? (
+                        <XCircle className="size-3.5 shrink-0 text-destructive" />
+                      ) : item.status === "running" ? (
+                        <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+                      ) : (
+                        <span className="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/50" />
+                      )}
+                      <span className="truncate">{item.email}</span>
+                      {item.has_at ? (
+                        <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+                          忽略AT走授权
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {item.status === "success" ? (
+                        <span>
+                          {item.action === "updated" ? "已更新" : "已入池"} · 套餐 {item.account_type || "free"}
+                          {item.quota != null ? ` · 额度 ${item.quota}` : ""}
+                          {item.duration_ms != null ? ` · ${(item.duration_ms / 1000).toFixed(1)}s` : ""}
+                        </span>
+                      ) : item.error ? (
+                        <span className="text-destructive">{item.error}</span>
+                      ) : (
+                        <span>{item.stage}</span>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium",
+                      item.status === "success"
+                        ? "bg-success/15 text-success"
+                        : item.status === "failed"
+                          ? "bg-destructive/15 text-destructive"
+                          : item.status === "running"
+                            ? "bg-primary/15 text-primary"
+                            : "bg-secondary text-muted-foreground",
+                    )}
+                  >
+                    {item.status === "success"
+                      ? "成功"
+                      : item.status === "failed"
+                        ? "失败"
+                        : item.status === "running"
+                          ? item.stage
+                          : item.status === "cancelled"
+                            ? "已取消"
+                            : "排队中"}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {batchJob.done && failedOrCancelledCount > 0 ? (
+              <div className="flex justify-end">
+                <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyFailedBatchLines()}>
+                  <Copy className="size-3.5" />
+                  复制失败/取消项原始行 ({failedOrCancelledCount})
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setMethod("menu")}
+              className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              返回导入方式
+            </button>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>并发数</span>
+              <div className="inline-flex rounded-lg border border-border bg-field p-0.5">
+                {[1, 2, 3, 5].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setBatchConcurrency(value)}
+                    className={cn(
+                      "rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+                      batchConcurrency === value
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-field/50 p-3.5 text-[13px] leading-6 text-foreground/80">
+            每行一个账号，使用 <code className="rounded bg-secondary px-1">----</code> 分隔：
+            <div className="mt-1 font-mono text-xs text-muted-foreground">
+              <div>帐户----密码----2fa</div>
+              <div>帐户----密码----2fa----at（存在 AT 时也会忽略旧 AT，走完整 OAuth 授权）</div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium text-foreground/80">账号列表</label>
+              <span className="text-xs text-muted-foreground">
+                已识别 {batchOauthPreview.entries.length} 个有效账号
+                {batchOauthPreview.with2faCount > 0 ? `（含 2FA ${batchOauthPreview.with2faCount}）` : ""}
+                {batchOauthPreview.withAtCount > 0 ? `（含 AT 将重授权 ${batchOauthPreview.withAtCount}）` : ""}
+              </span>
+            </div>
+            <Textarea
+              placeholder={"user1@example.com----YourPassword----MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U\nuser2@example.com----YourPassword----JBSWY3DPEHPK3PXP----eyJhbGci..."}
+              value={batchOauthInput}
+              onChange={(event) => setBatchOauthInput(event.target.value)}
+              className="min-h-48 resize-none font-mono text-xs"
+            />
+            {batchOauthPreview.duplicates.length > 0 ? (
+              <div className="text-xs text-warning">
+                已自动去重 {batchOauthPreview.duplicates.length} 条重复邮箱
+              </div>
+            ) : null}
+            {batchOauthPreview.invalid.length > 0 ? (
+              <div className="space-y-1 rounded-xl border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+                <div>有 {batchOauthPreview.invalid.length} 行格式异常（将自动跳过）：</div>
+                {batchOauthPreview.invalid.slice(0, 3).map((item) => (
+                  <div key={`${item.line}-${item.error}`} className="font-mono">
+                    第 {item.line} 行：{item.error}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="rounded-2xl border border-dashed border-border bg-field/50 p-3.5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium text-foreground">从 TXT 文件导入</div>
+                <div className="text-xs text-muted-foreground">一行一个账号，自动识别 3 段或 4 段格式。</div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => batchTxtInputRef.current?.click()}
+                disabled={batchStarting}
+              >
+                <FileText className="size-4" />
+                选择 TXT
+              </Button>
+            </div>
+          </div>
+          <input
+            ref={batchTxtInputRef}
+            type="file"
+            accept=".txt,text/plain"
+            className="hidden"
+            onChange={(event) => void handleBatchTxtSelected(event)}
+          />
+        </div>
+      );
+    }
+
     if (method === "token") {
       const tokenCount = splitTokens(tokenInput).length;
 
@@ -804,6 +1178,12 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
     return (
       <div className="space-y-3">
         <MethodCard
+          title="批量自动授权（账号密码 + 2FA）"
+          description="粘贴「帐户----密码----2fa」或「帐户----密码----2fa----at」，全自动 OAuth 登录过 2FA 获取 refresh_token 并入池。"
+          icon={ShieldCheck}
+          onClick={() => setMethod("batch-oauth")}
+        />
+        <MethodCard
           title="OAuth 登录已有账号（带自动刷新）"
           description="用浏览器登录自己的 ChatGPT 账号，回填 callback URL 即可拿到 refresh_token，后台会自动续期。"
           icon={LogIn}
@@ -863,11 +1243,18 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
     );
   };
 
-  const footerDisabled = disabled || isSubmitting;
+  const footerDisabled = disabled || isSubmitting || batchStarting;
+  const batchRunning = Boolean(batchJob && !batchJob.done);
 
   return (
     <>
-      <Dialog open={open} onOpenChange={handleOpenChange}>
+      <Dialog open={open} onOpenChange={(nextOpen) => {
+        if (!nextOpen && batchRunning) {
+          toast.info("批量授权仍在后台执行，取消或完成后再关闭窗口");
+          return;
+        }
+        handleOpenChange(nextOpen);
+      }}>
         <Button
           size={size}
           onClick={() => setOpen(true)}
@@ -876,7 +1263,7 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
           <Upload className="size-4" />
           导入
         </Button>
-        <DialogContent showCloseButton={false} className="max-w-lg">
+        <DialogContent showCloseButton={false} className={cn(method === "batch-oauth" ? "max-w-2xl" : "max-w-lg")}>
           <DialogHeader>
             <DialogTitle>{METHOD_TITLES[method]}</DialogTitle>
             <DialogDescription>{METHOD_DESCRIPTIONS[method]}</DialogDescription>
@@ -885,13 +1272,50 @@ export function AccountImportDialog({ disabled, size, onImported }: AccountImpor
           {renderMethodBody()}
 
           <DialogFooter>
-            <Button
-              variant="secondary"
-              onClick={() => setOpen(false)}
-              disabled={footerDisabled}
-            >
-              取消
-            </Button>
+            {method === "batch-oauth" && batchJob ? (
+              batchJob.done ? (
+                <>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setBatchJob(null);
+                      setBatchOauthInput("");
+                    }}
+                  >
+                    继续批量授权
+                  </Button>
+                  <Button onClick={() => handleOpenChange(false)}>
+                    完成
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="destructive"
+                  onClick={() => void handleCancelBatchOAuth()}
+                  disabled={batchCancelling}
+                >
+                  {batchCancelling ? <LoaderCircle className="size-4 animate-spin" /> : <Square className="size-3.5" />}
+                  停止剩余任务
+                </Button>
+              )
+            ) : (
+              <Button
+                variant="secondary"
+                onClick={() => setOpen(false)}
+                disabled={footerDisabled}
+              >
+                取消
+              </Button>
+            )}
+            {method === "batch-oauth" && !batchJob ? (
+              <Button
+                onClick={() => void handleStartBatchOAuth()}
+                disabled={footerDisabled || batchOauthPreview.entries.length === 0}
+              >
+                {batchStarting ? <LoaderCircle className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
+                开始批量授权 ({batchOauthPreview.entries.length})
+              </Button>
+            ) : null}
             {method === "token" ? (
               <Button
                 onClick={() => void handleImportTokenText()}

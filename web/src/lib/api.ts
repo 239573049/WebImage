@@ -487,6 +487,58 @@ export async function finishOAuthLogin(sessionId: string, callback: string) {
   });
 }
 
+export type BatchOAuthItemResult = {
+  index: number;
+  line: number;
+  email: string;
+  has_2fa: boolean;
+  has_at: boolean;
+  status: "pending" | "running" | "success" | "failed" | "cancelled";
+  stage: string;
+  action: "" | "added" | "updated";
+  account_type: string;
+  quota: number | null;
+  error: string | null;
+  duration_ms: number | null;
+};
+
+export type BatchOAuthJob = {
+  job_id: string;
+  status: "running" | "completed" | "cancelled" | "failed";
+  done: boolean;
+  created_at: string;
+  updated_at: string;
+  concurrency: number;
+  total: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  added: number;
+  updated: number;
+  invalid: Array<{ line: number; preview: string; error: string }>;
+  duplicates: Array<{ line: number; email: string }>;
+  results: BatchOAuthItemResult[];
+  error?: string | null;
+};
+
+export async function startBatchOAuthLogin(payload: { text: string; concurrency?: number }) {
+  return httpRequest<{ job_id: string; job: BatchOAuthJob }>("/api/accounts/oauth/batch", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function fetchBatchOAuthJob(jobId: string) {
+  return httpRequest<{ job: BatchOAuthJob }>(`/api/accounts/oauth/batch/${encodeURIComponent(jobId)}`);
+}
+
+export async function cancelBatchOAuthJob(jobId: string) {
+  return httpRequest<{ job: BatchOAuthJob }>(`/api/accounts/oauth/batch/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+  });
+}
+
 export async function deleteAccounts(tokens: string[]) {
   return httpRequest<AccountMutationResponse>("/api/accounts", {
     method: "DELETE",

@@ -24,6 +24,7 @@ from api.support import (
     sanitize_sub2api_servers,
 )
 from services.account_service import account_service
+from services.batch_oauth_service import batch_oauth_service
 from services.cpa_service import cpa_config, cpa_import_service, list_remote_files
 from services.oauth_login_service import OAuthLoginError, oauth_login_service
 from services.sub2api_service import (
@@ -123,6 +124,13 @@ class OAuthLoginFinishRequest(BaseModel):
     """提交 callback。callback 既可以是完整 URL 也可以只填 code。"""
     session_id: str = ""
     callback: str = ""
+
+
+class BatchOAuthLoginRequest(BaseModel):
+    """批量自动 OAuth 授权请求（支持 `帐户----密码----2fa` 及 `帐户----密码----2fa----at`）。"""
+    text: str = ""
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    concurrency: int = Field(default=2, ge=1, le=5)
 
 
 def _account_payload_token(item: dict[str, Any]) -> str:
@@ -454,6 +462,48 @@ def create_router() -> APIRouter:
             "errors": refresh_result.get("errors", []),
             "items": refresh_result.get("items", add_result.get("items", [])),
         }
+
+    @router.post("/api/accounts/oauth/batch")
+    async def start_batch_oauth_login(
+            body: BatchOAuthLoginRequest,
+            authorization: str | None = Header(default=None),
+    ):
+        """批量自动授权：解析 `帐户----密码----2fa`（含 `----at` 也走 OAuth），后台并发执行。"""
+        require_admin(authorization)
+        try:
+            job = await run_in_threadpool(
+                batch_oauth_service.start_batch,
+                text=body.text,
+                items=body.items,
+                concurrency=body.concurrency,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"job_id": job["job_id"], "job": job}
+
+    @router.get("/api/accounts/oauth/batch/{job_id}")
+    async def get_batch_oauth_job(
+            job_id: str,
+            authorization: str | None = Header(default=None),
+    ):
+        """查询批量自动授权任务进度与每条账号结果。"""
+        require_admin(authorization)
+        job = batch_oauth_service.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"error": "批量授权任务不存在或已过期"})
+        return {"job": job}
+
+    @router.post("/api/accounts/oauth/batch/{job_id}/cancel")
+    async def cancel_batch_oauth_job(
+            job_id: str,
+            authorization: str | None = Header(default=None),
+    ):
+        """取消尚未执行的批量自动授权项。"""
+        require_admin(authorization)
+        job = batch_oauth_service.cancel_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"error": "批量授权任务不存在或已过期"})
+        return {"job": job}
 
     @router.get("/api/cpa/pools")
     async def list_cpa_pools(authorization: str | None = Header(default=None)):

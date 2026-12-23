@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   describeSub2ApiSkips,
   mergeSub2ApiResults,
+  parseBatchAutoAuthText,
   parseSub2ApiExport,
   parseSub2ApiText,
 } from "./account-import-parsers.ts";
@@ -123,4 +124,36 @@ test("tolerates blank, malformed and irrelevant input", () => {
   assert.equal(parseSub2ApiExport(null).accounts.length, 0);
   assert.equal(parseSub2ApiExport("nope").accounts.length, 0);
   assert.equal(describeSub2ApiSkips({ skippedPlatform: 0, skippedNoToken: 0 }), "");
+});
+
+test("parses batch auto-auth lines in 3-col, 4-col (with AT), and 2-col formats", () => {
+  const input = [
+    "# 注释行",
+    "alice@example.com----pass123----MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U",
+    "bob@example.com----pass456----JBSWY3DPEHPK3PXP----eyJhbGciOiJSUzI1NiJ9.old_at.sig",
+    "carol@example.com----pass789",
+    "ALICE@example.com----dup_pass----MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U",
+    "bad-line-no-sep",
+    "dave@example.com----pass000----NOT_BASE32_$$$",
+  ].join("\n");
+
+  const parsed = parseBatchAutoAuthText(input);
+  assert.equal(parsed.entries.length, 3);
+  assert.equal(parsed.with2faCount, 2);
+  assert.equal(parsed.withAtCount, 1);
+  assert.equal(parsed.duplicates.length, 1);
+  assert.equal(parsed.invalid.length, 2);
+
+  assert.equal(parsed.entries[0].email, "alice@example.com");
+  assert.equal(parsed.entries[0].has2fa, true);
+  assert.equal(parsed.entries[0].hasAt, false);
+
+  assert.equal(parsed.entries[1].email, "bob@example.com");
+  assert.equal(parsed.entries[1].has2fa, true);
+  assert.equal(parsed.entries[1].hasAt, true);
+  assert.equal(parsed.entries[1].totpSecret, "JBSWY3DPEHPK3PXP");
+
+  assert.equal(parsed.entries[2].email, "carol@example.com");
+  assert.equal(parsed.entries[2].has2fa, false);
+  assert.equal(parsed.entries[2].hasAt, false);
 });

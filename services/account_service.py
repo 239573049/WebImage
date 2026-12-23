@@ -618,261 +618,11 @@ class AccountService:
                 self.update_relogin_progress(progress_id, access_token, "异常", str(exc))
 
     def _login_with_password(self, email: str, password: str, account: dict | None = None) -> dict:
-        """通过邮箱+密码登录，返回 {access_token, refresh_token, id_token, ...}"""
-        from curl_cffi import requests
-        
-        # 常量
-        auth_base = "https://auth.openai.com"
-        platform_oauth_audience = "https://api.openai.com/v1"
-        platform_auth0_client = "eyJuYW1lIjoiYXV0aDAtc3BhLWpzIiwidmVyc2lvbiI6IjEuMjEuMCJ9"
-        platform_oauth_client_id = self._OAUTH_CLIENT_ID
-        platform_oauth_redirect_uri = "https://platform.openai.com/auth/callback"
-        user_agent = self._OAUTH_USER_AGENT
-        
-        # 创建 session
-        from services.proxy_service import proxy_settings
+        """通过邮箱+密码（及可选 2FA TOTP）登录，返回 {access_token, refresh_token, id_token, ...}"""
+        from services.batch_oauth_service import authorize_account
 
-        profile = proxy_settings.get_profile(account=account, upstream=True)
-        session = requests.Session(**proxy_settings.build_session_kwargs(
-            account=account,
-            upstream=True,
-            profile=profile,
-            impersonate="chrome110",
-            verify=False,
-        ))
-        proxy_settings.track_session(session, profile)
-        
-        try:
-            device_id = str(uuid.uuid4())
-            
-            # ─── 方式2: OAuth authorize 流程 ──────────────────────────
-            # 使用 Platform Client + PKCE
-            
-            from utils.pkce import generate_pkce
-            code_verifier, code_challenge = generate_pkce()
-            
-            # ② 发起 OAuth authorize 请求 (使用 Platform Client + PKCE)
-            session.cookies.set("oai-did", device_id, domain=".auth.openai.com")
-            session.cookies.set("oai-did", device_id, domain="auth.openai.com")
-            params = {
-                "issuer": auth_base,
-                "client_id": platform_oauth_client_id,
-                "audience": platform_oauth_audience,
-                "redirect_uri": platform_oauth_redirect_uri,
-                "device_id": device_id,
-                "screen_hint": "login_or_signup",
-                "max_age": "0",
-                "login_hint": email,
-                "scope": "openid profile email offline_access",
-                "response_type": "code",
-                "response_mode": "query",
-                "state": secrets.token_urlsafe(32),
-                "nonce": secrets.token_urlsafe(32),
-                "code_challenge": code_challenge,
-                "code_challenge_method": "S256",
-                "auth0Client": platform_auth0_client,
-            }
-            authorize_url = f"{auth_base}/api/accounts/authorize?{urlencode(params)}"
-            resp = session.get(
-                authorize_url,
-                headers={
-                    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                    "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
-                    "user-agent": user_agent,
-                    "sec-ch-ua": '"Chromium";v="145", "Google Chrome";v="145", "Not/A)Brand";v="99"',
-                    "sec-ch-ua-mobile": "?0",
-                    "sec-ch-ua-platform": '"Windows"',
-                    "sec-fetch-dest": "document",
-                    "sec-fetch-mode": "navigate",
-                    "sec-fetch-site": "cross-site",
-                    "sec-fetch-user": "?1",
-                    "upgrade-insecure-requests": "1",
-                    "referer": "https://platform.openai.com/",
-                },
-                allow_redirects=True,
-                timeout=30,
-            )
-            
-            if resp.status_code not in (200, 302):
-                return {"ok": False, "error": f"authorize_failed_{resp.status_code}", "detail": {"url": resp.url, "text": resp.text[:500]}}
-            
-            # 检测最终 URL 是否指向错误页面
-            final_url = str(resp.url)
-            if "/error" in final_url and "payload=" in final_url:
-                from urllib.parse import parse_qs, urlparse
-                try:
-                    parsed_query = parse_qs(urlparse(final_url).query)
-                    error_payload_b64 = parsed_query.get("payload", [""])[0]
-                    error_payload_b64 += "=" * ((4 - len(error_payload_b64) % 4) % 4)
-                    error_payload = json.loads(base64.b64decode(error_payload_b64))
-                    error_code = error_payload.get("errorCode", "")
-                    if error_code == "rate_limit_exceeded":
-                        return {"ok": False, "error": "rate_limit_exceeded", "detail": error_payload}
-                    else:
-                        return {"ok": False, "error": f"authorize_error_{error_code}", "detail": error_payload}
-                except Exception as e:
-                    return {"ok": False, "error": "authorize_redirect_error", "detail": {"url": final_url, "parse_error": str(e)}}
-            
-            # ③ 提交密码验证
-            login_headers = {
-                "accept": "application/json",
-                "accept-language": "zh-CN,zh;q=0.9",
-                "content-type": "application/json",
-                "origin": auth_base,
-                "priority": "u=1, i",
-                "user-agent": user_agent,
-                "sec-ch-ua": '"Chromium";v="145", "Google Chrome";v="145", "Not/A)Brand";v="99"',
-                "sec-ch-ua-mobile": "?0",
-                "sec-ch-ua-platform": '"Windows"',
-                "sec-fetch-dest": "empty",
-                "sec-fetch-mode": "cors",
-                "sec-fetch-site": "same-origin",
-                "referer": f"{auth_base}/email-verification",
-                "oai-device-id": device_id,
-            }
-            
-            # 添加 sentinel token
-            try:
-                from utils.sentinel import build_sentinel_token
-                sentinel_val, oai_sc_val = build_sentinel_token(session, device_id, "password_verify")
-                login_headers["openai-sentinel-token"] = sentinel_val
-                if oai_sc_val:
-                    session.cookies.set("oai-sc", oai_sc_val, domain=".openai.com")
-            except Exception:
-                pass
-            
-            login_resp = session.post(
-                f"{auth_base}/api/accounts/password/verify",
-                headers=login_headers,
-                json={"password": password},
-                timeout=30,
-            )
-            
-            login_data = {}
-            try:
-                login_data = login_resp.json() if login_resp.text else {}
-            except Exception:
-                pass
-            
-            if login_resp.status_code != 200:
-                error_code = login_data.get("error", {}).get("code", "")
-                error_msg = login_data.get("error", {}).get("message", "")
-                if error_code == "unsupported_country_region_territory":
-                    return {"ok": False, "error": "unsupported_country_region_territory", "detail": login_data}
-                elif error_code == "invalid_state":
-                    return {"ok": False, "error": "invalid_state", "detail": login_data}
-                elif "Invalid credentials" in error_msg or "wrong password" in error_msg.lower():
-                    return {"ok": False, "error": "invalid_password", "detail": login_data}
-                return {"ok": False, "error": f"password_verify_failed_{login_resp.status_code}", "detail": login_data}
-            
-            # 获取 authorization code
-            continue_url = str(login_data.get("continue_url") or "").strip()
-            auth_code = ""
-            if continue_url:
-                from urllib.parse import parse_qs, urlparse
-                parsed_params = parse_qs(urlparse(continue_url).query)
-                auth_code = str((parsed_params.get("code") or [""])[0]).strip()
-            
-            # ─── 处理邮箱 OTP 验证 ──────────────────────────
-            if not auth_code:
-                page_type = ""
-                page_info = login_data.get("page")
-                if isinstance(page_info, dict):
-                    page_type = str(page_info.get("type") or "")
-                
-                if page_type == "email_otp_verification":
-                    # 需要验证码才能登录，直接标记为账号异常
-                    return {"ok": False, "error": "need_verification_code", "detail": login_data}
-                else:
-                    return {"ok": False, "error": "no_auth_code", "detail": login_data}
-            
-            # ④ 用 code 换 token (使用 Platform Client + code_verifier)
-            platform_base = "https://platform.openai.com"
-            token_resp = session.post(
-                f"{auth_base}/api/accounts/oauth/token",
-                headers={
-                    "accept": "*/*",
-                    "accept-language": "zh-CN,zh;q=0.9",
-                    "auth0-client": platform_auth0_client,
-                    "cache-control": "no-cache",
-                    "content-type": "application/json",
-                    "origin": platform_base,
-                    "pragma": "no-cache",
-                    "priority": "u=1, i",
-                    "referer": f"{platform_base}/",
-                    "sec-ch-ua": '"Chromium";v="145", "Google Chrome";v="145", "Not/A)Brand";v="99"',
-                    "sec-ch-ua-mobile": "?0",
-                    "sec-ch-ua-platform": '"Windows"',
-                    "sec-fetch-dest": "empty",
-                    "sec-fetch-mode": "cors",
-                    "sec-fetch-site": "same-site",
-                    "user-agent": user_agent,
-                },
-                json={
-                    "client_id": platform_oauth_client_id,
-                    "code_verifier": code_verifier,
-                    "grant_type": "authorization_code",
-                    "code": auth_code,
-                    "redirect_uri": platform_oauth_redirect_uri,
-                },
-                verify=False,
-                timeout=60,
-            )
-            
-            token_data = {}
-            try:
-                token_data = token_resp.json() if token_resp.text else {}
-            except Exception:
-                pass
-            
-            if token_resp.status_code != 200 or not token_data.get("access_token"):
-                return {"ok": False, "error": "token_exchange_failed", "detail": token_data}
-            
-            access_token = str(token_data.get("access_token") or "").strip()
-            refresh_token = str(token_data.get("refresh_token") or "").strip()
-            id_token = str(token_data.get("id_token") or "").strip()
-            
-            # ⑤ 用 access_token 获取用户信息
-            user_info = {}
-            try:
-                me_resp = session.get(
-                    "https://chatgpt.com/backend-api/me",
-                    headers={
-                        "accept": "application/json",
-                        "authorization": f"Bearer {access_token}",
-                        "user-agent": user_agent,
-                    },
-                    timeout=30,
-                )
-                if me_resp.status_code == 200:
-                    user_info = me_resp.json() if me_resp.text else {}
-            except Exception:
-                pass
-            
-            # 解析 JWT payload
-            jwt_payload = self._decode_jwt_payload(access_token)
-            
-            email_from_jwt = str(jwt_payload.get("https://api.openai.com/profile", {}).get("email") or "").strip()
-            account_id_from_jwt = str(
-                jwt_payload.get("https://api.openai.com/auth", {}).get("chatgpt_account_id") or ""
-            ).strip()
-            
-            account_info = user_info.get("account") if isinstance(user_info.get("account"), dict) else {}
-            result = {
-                "ok": True,
-                "email": email_from_jwt or email,
-                "account_id": account_id_from_jwt or account_info.get("account_id", ""),
-                "access_token": access_token,
-                "refresh_token": refresh_token,
-                "id_token": id_token,
-                "expires_at": jwt_payload.get("exp"),
-                "source_type": "password",
-            }
-            
-            return result
-        
-        finally:
-            session.close()
+        totp_secret = str((account or {}).get("totp_secret") or "").strip()
+        return authorize_account(email, password, totp_secret, account=account)
 
     def list_expiring_access_tokens(self) -> list[str]:
         with self._lock:
@@ -1475,6 +1225,63 @@ class AccountService:
             if (payload := self._prepare_account_payload(item)) is not None
         ]
         return self._add_account_payloads(payloads)
+
+    def upsert_authorized_account(self, item: dict) -> dict[str, Any]:
+        """按 email 去重写入自动授权得到的账号。
+
+        若号池里已存在同邮箱账号，则原位轮换其 access_token / refresh_token / id_token
+        并更新密码、2FA 密钥与正常状态，避免重复留下旧的失效条目；否则按新账号落库。
+        """
+        payload = self._prepare_account_payload(item)
+        if payload is None:
+            raise ValueError("missing access_token")
+        new_token = str(payload["access_token"]).strip()
+        email_key = str(payload.get("email") or "").strip().lower()
+
+        existing_token = ""
+        with self._lock:
+            if new_token in self._accounts:
+                existing_token = new_token
+            elif email_key:
+                for tok, acc in self._accounts.items():
+                    if str(acc.get("email") or "").strip().lower() == email_key:
+                        existing_token = tok
+                        break
+
+        if existing_token:
+            rotated_token = self._apply_refreshed_tokens(
+                existing_token,
+                {
+                    "access_token": new_token,
+                    "refresh_token": payload.get("refresh_token") or "",
+                    "id_token": payload.get("id_token") or "",
+                },
+                "batch_oauth",
+            )
+            extra_updates: dict[str, Any] = {
+                "status": "正常",
+                "source_type": payload.get("source_type") or "oauth_login",
+            }
+            for key in ("email", "password", "totp_secret", "account_id"):
+                if payload.get(key):
+                    extra_updates[key] = payload[key]
+            # 已有有效代理绑定时保持粘性，不覆盖；未绑定时允许写入新 proxy_id
+            current = self.get_account(rotated_token) or {}
+            pool = self._pool()
+            current_proxy_id = str(current.get("proxy_id") or "")
+            incoming_proxy_id = str(payload.get("proxy_id") or "").strip()
+            if incoming_proxy_id and (not current_proxy_id or not pool.has_entry(current_proxy_id)) and pool.has_entry(incoming_proxy_id):
+                extra_updates["proxy_id"] = incoming_proxy_id
+            self.update_account(rotated_token, extra_updates, quiet=True)
+            log_service.add(
+                LOG_TYPE_ACCOUNT,
+                "批量自动授权更新已有账号",
+                {"email": payload.get("email"), "token": anonymize_token(rotated_token)},
+            )
+            return {"action": "updated", "access_token": rotated_token}
+
+        self._add_account_payloads([payload])
+        return {"action": "added", "access_token": new_token}
 
     def add_accounts(self, tokens: list[str], source_type: str = "web") -> dict:
         tokens = list(dict.fromkeys(token for token in tokens if token))

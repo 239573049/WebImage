@@ -220,3 +220,138 @@ export function describeSub2ApiSkips(result: Pick<Sub2ApiParseResult, "skippedPl
   }
   return parts.join("，");
 }
+
+export type BatchAutoAuthEntry = {
+  line: number;
+  email: string;
+  password: string;
+  totpSecret: string;
+  has2fa: boolean;
+  hasAt: boolean;
+  rawLine: string;
+};
+
+export type BatchAutoAuthInvalidLine = {
+  line: number;
+  preview: string;
+  error: string;
+};
+
+export type BatchAutoAuthParseResult = {
+  entries: BatchAutoAuthEntry[];
+  invalid: BatchAutoAuthInvalidLine[];
+  duplicates: Array<{ line: number; email: string }>;
+  with2faCount: number;
+  withAtCount: number;
+};
+
+const BATCH_AUTH_SEP = "----";
+const BASE32_RE = /^[A-Z2-7]+=*$/;
+
+function isValidTotpSecret(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  let candidate = trimmed;
+  if (trimmed.toLowerCase().startsWith("otpauth://")) {
+    try {
+      const parsed = new URL(trimmed);
+      candidate = (parsed.searchParams.get("secret") ?? "").trim();
+      if (!candidate) return false;
+    } catch {
+      return false;
+    }
+  }
+  const cleaned = candidate.replace(/[\s-]+/g, "").toUpperCase();
+  return cleaned.length > 0 && BASE32_RE.test(cleaned);
+}
+
+/**
+ * 解析批量自动授权文本：
+ * - `帐户----密码----2fa`
+ * - `帐户----密码----2fa----at`（忽略旧 at，依然走完整 OAuth 授权）
+ * - `帐户----密码`（未开启 2FA 的账号）
+ */
+export function parseBatchAutoAuthText(rawText: string): BatchAutoAuthParseResult {
+  const entries: BatchAutoAuthEntry[] = [];
+  const invalid: BatchAutoAuthInvalidLine[] = [];
+  const duplicates: Array<{ line: number; email: string }> = [];
+  const seenEmails = new Set<string>();
+  let with2faCount = 0;
+  let withAtCount = 0;
+
+  const lines = rawText.replace(/^\ufeff/, "").split(/\r?\n/);
+  lines.forEach((rawLine, idx) => {
+    const lineNo = idx + 1;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      return;
+    }
+    const parts = line.split(BATCH_AUTH_SEP).map((part) => part.trim());
+    const emailPreview = (parts[0] ?? "").slice(0, 64);
+
+    if (parts.length < 2) {
+      invalid.push({
+        line: lineNo,
+        preview: emailPreview,
+        error: "格式错误：需要「帐户----密码----2fa」或「帐户----密码----2fa----at」",
+      });
+      return;
+    }
+
+    const email = parts[0] ?? "";
+    const password = parts[1] ?? "";
+    const totpSecret = parts[2] ?? "";
+    const hasAt = parts.length >= 4 && Boolean(parts[3]);
+
+    const atIdx = email.indexOf("@");
+    if (!email || atIdx <= 0 || !email.slice(atIdx + 1).includes(".")) {
+      invalid.push({
+        line: lineNo,
+        preview: emailPreview || "(空)",
+        error: "邮箱格式无效",
+      });
+      return;
+    }
+
+    if (!password) {
+      invalid.push({
+        line: lineNo,
+        preview: emailPreview,
+        error: "密码为空",
+      });
+      return;
+    }
+
+    if (totpSecret && !isValidTotpSecret(totpSecret)) {
+      invalid.push({
+        line: lineNo,
+        preview: emailPreview,
+        error: "2FA 密钥不是有效的 Base32 或 otpauth:// URI",
+      });
+      return;
+    }
+
+    const emailKey = email.toLowerCase();
+    if (seenEmails.has(emailKey)) {
+      duplicates.push({ line: lineNo, email });
+      return;
+    }
+    seenEmails.add(emailKey);
+
+    const has2fa = Boolean(totpSecret);
+    if (has2fa) with2faCount += 1;
+    if (hasAt) withAtCount += 1;
+
+    entries.push({
+      line: lineNo,
+      email,
+      password,
+      totpSecret,
+      has2fa,
+      hasAt,
+      rawLine: line,
+    });
+  });
+
+  return { entries, invalid, duplicates, with2faCount, withAtCount };
+}
