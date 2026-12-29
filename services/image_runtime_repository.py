@@ -386,11 +386,17 @@ class ImageRuntimeRepository:
         now = time.time()
         result: dict[str, dict[str, object]] = {}
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM image_account_health WHERE account_key IN "
-                f"({','.join('?' for _ in keys)})",
-                list(keys),
-            ).fetchall()
+            key_list = list(keys)
+            rows = []
+            for start in range(0, len(key_list), 500):
+                batch = key_list[start: start + 500]
+                rows.extend(
+                    conn.execute(
+                        "SELECT * FROM image_account_health WHERE account_key IN "
+                        f"({','.join('?' for _ in batch)})",
+                        batch,
+                    ).fetchall()
+                )
             expired: list[str] = []
             for row in rows:
                 key = str(row["account_key"])

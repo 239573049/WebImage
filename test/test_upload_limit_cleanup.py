@@ -449,6 +449,61 @@ class AccountListUploadLimitAndCleanupTests(unittest.TestCase):
             self.assertEqual(r.json(), expected)
             mock_cleanup.assert_called_once_with("remove_upload_limited", ["t1", "t2"])
 
+    def test_legacy_health_last_error_upload_429_is_recognized_and_cleaned(self) -> None:
+        """历史遗留账号（无 upload_limited_until，但 health_last_error 记录了 /backend-api/files 429）也能识别并清理。"""
+        service = AccountService(
+            MemoryStorage([
+                {
+                    "access_token": "tok-legacy-429",
+                    "email": "legacy@icloud.com",
+                    "status": "正常",
+                    "quota": 4,
+                    "type": "free",
+                },
+                {
+                    "access_token": "tok-clean",
+                    "email": "clean@icloud.com",
+                    "status": "正常",
+                    "quota": 24,
+                    "type": "free",
+                },
+            ])
+        )
+        future_ts = (datetime.now(timezone.utc) + timedelta(hours=5)).timestamp()
+        fake_health_map = {
+            "tok-legacy-429": {
+                "health_score": 78,
+                "health_state": "open",
+                "health_success_rate": 0.8,
+                "health_latency_ms": 0.0,
+                "health_consecutive_failures": 1,
+                "health_cooldown_until": future_ts,
+                "image_assigned": 3,
+                "health_last_error": f"/backend-api/files failed: status=429, body={json.dumps(EXACT_429_BODY, ensure_ascii=False)}",
+            }
+        }
+        with (
+            patch("services.account_service.image_runtime_repository.get_health_many", return_value=fake_health_map),
+            patch("services.account_service.image_runtime_repository.reset_health") as reset_mock,
+            patch("services.account_service.log_service"),
+        ):
+            page = service.list_accounts_page(page=1, page_size=20, status="upload_limited")
+            self.assertEqual(page["total"], 1)
+            self.assertEqual(page["summary"]["upload_limited"], 1)
+            self.assertEqual(page["status_counts"]["upload_limited"], 1)
+            item = page["items"][0]
+            self.assertEqual(item["access_token"], "tok-legacy-429")
+            self.assertTrue(item["upload_limited"])
+            self.assertEqual(item["upload_limit_reason"], "你已达到文件上传上限。请13小时 内重试。")
+            self.assertTrue(bool(item["upload_limited_until"]))
+
+            # 勾选批量清理或一键清理上传限流时，能准确命中并移除该遗留账号
+            res = service.cleanup_accounts("remove_upload_limited", ["tok-legacy-429"])
+            self.assertEqual(res["removed"], 1)
+            self.assertIsNone(service.get_account("tok-legacy-429"))
+            self.assertIsNotNone(service.get_account("tok-clean"))
+            reset_mock.assert_called_once_with(["tok-legacy-429"])
+
 
 if __name__ == "__main__":
     unittest.main()

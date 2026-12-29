@@ -1034,12 +1034,25 @@ class AccountService:
             return dict(account) if account else None
 
     @classmethod
-    def _is_upload_limited(cls, account: dict, now: datetime | None = None) -> bool:
+    def _is_upload_limited(
+        cls,
+        account: dict,
+        now: datetime | None = None,
+        health: dict | None = None,
+    ) -> bool:
         until = cls._parse_time(account.get("upload_limited_until"))
-        if until is None:
-            return False
         ref_now = now or datetime.now(timezone.utc)
-        return until > ref_now
+        if until is not None and until > ref_now:
+            return True
+        from services.openai_backend_api import is_upload_limit_error
+
+        last_refresh_error = account.get("last_refresh_error")
+        if last_refresh_error and is_upload_limit_error(last_refresh_error):
+            return True
+        health_error = (health or {}).get("health_last_error") if isinstance(health, dict) else account.get("health_last_error")
+        if health_error and is_upload_limit_error(health_error):
+            return True
+        return False
 
     @staticmethod
     def _extract_upload_limit_reason(error: str) -> str:
@@ -1081,11 +1094,21 @@ class AccountService:
         from services.image_runtime_repository import account_health_key
 
         token = account.get("access_token") or ""
+        health = health_map.get(token) or DEFAULT_HEALTH
         account["image_inflight"] = int(inflight.get(token, 0))
-        account.update(health_map.get(token) or DEFAULT_HEALTH)
-        active_upload_limit = self._is_upload_limited(account, now)
+        account.update(health)
+        active_upload_limit = self._is_upload_limited(account, now, health)
         account["upload_limited"] = active_upload_limit
-        if not active_upload_limit:
+        if active_upload_limit:
+            if not account.get("upload_limited_until"):
+                cooldown_until = health.get("health_cooldown_until")
+                if isinstance(cooldown_until, (int, float)) and cooldown_until > now.timestamp():
+                    account["upload_limited_until"] = datetime.fromtimestamp(cooldown_until, tz=timezone.utc).isoformat()
+            if not account.get("upload_limit_reason"):
+                raw_err = str(health.get("health_last_error") or account.get("last_refresh_error") or "")
+                if raw_err:
+                    account["upload_limit_reason"] = self._extract_upload_limit_reason(raw_err)
+        else:
             account["upload_limited_until"] = None
             account["upload_limit_reason"] = None
         account["upload_cache_count"] = int(upload_cache_counts.get(account_health_key(token), 0)) if token else 0
@@ -1130,6 +1153,8 @@ class AccountService:
 
         now = datetime.now(timezone.utc)
         upload_cache_counts = self._upload_cache_counts_safe()
+        all_tokens = [token for item in all_items if (token := item.get("access_token") or "")]
+        health_map = image_runtime_repository.get_health_many(all_tokens) if all_tokens else {}
         summary = {
             "total": len(all_items),
             "active": 0,
@@ -1142,10 +1167,12 @@ class AccountService:
         }
         status_keys = {"正常": "active", "限流": "limited", "异常": "abnormal", "禁用": "disabled"}
         for item in all_items:
+            token = item.get("access_token") or ""
+            item_health = health_map.get(token)
             key = status_keys.get(item.get("status"))
             if key:
                 summary[key] += 1
-            if self._is_upload_limited(item, now):
+            if self._is_upload_limited(item, now, item_health):
                 summary["upload_limited"] += 1
             if item.get("status") == "正常":
                 summary["quota"] += max(0, int(item.get("quota") or 0))
@@ -1157,7 +1184,7 @@ class AccountService:
             if status in ("", "all"):
                 return True
             if status == "upload_limited":
-                return self._is_upload_limited(item, now)
+                return self._is_upload_limited(item, now, health_map.get(item.get("access_token") or ""))
             return item.get("status") == status
 
         matched = [
@@ -1176,7 +1203,7 @@ class AccountService:
                 status_counts["all"] += 1
                 if item.get("status") in status_counts:
                     status_counts[item["status"]] += 1
-                if self._is_upload_limited(item, now):
+                if self._is_upload_limited(item, now, health_map.get(item.get("access_token") or "")):
                     status_counts["upload_limited"] += 1
         success = sum(int(item.get("success") or 0) for item in all_items)
         fail = sum(int(item.get("fail") or 0) for item in all_items)
@@ -1187,8 +1214,6 @@ class AccountService:
         page = max(1, min(int(page or 1), page_count))
         rows = matched[(page - 1) * page_size: page * page_size]
 
-        tokens = [token for item in rows if (token := item.get("access_token") or "")]
-        health_map = image_runtime_repository.get_health_many(tokens) if tokens else {}
         for account in rows:
             self._enrich_account_runtime_fields(account, inflight, health_map, upload_cache_counts, now)
         return {
@@ -1208,23 +1233,27 @@ class AccountService:
         keyword = str(query or "").strip().lower()
         now = datetime.now(timezone.utc)
         with self._lock:
-            items = list(self._accounts.values())
-            return [
-                {
-                    "access_token": item.get("access_token") or "",
-                    "status": item.get("status"),
-                    "quota": int(item.get("quota") or 0),
-                }
-                for item in items
-                if item.get("access_token")
-                and (not keyword or keyword in str(item.get("email") or "").lower())
-                and (account_type in ("", "all") or str(item.get("type") or "Free") == account_type)
-                and (
-                    status in ("", "all")
-                    or (status == "upload_limited" and self._is_upload_limited(item, now))
-                    or item.get("status") == status
-                )
-            ]
+            items = [dict(item) for item in self._accounts.values()]
+        health_map: dict[str, dict] = {}
+        if status == "upload_limited":
+            tokens = [token for item in items if (token := item.get("access_token") or "")]
+            health_map = image_runtime_repository.get_health_many(tokens) if tokens else {}
+        return [
+            {
+                "access_token": item.get("access_token") or "",
+                "status": item.get("status"),
+                "quota": int(item.get("quota") or 0),
+            }
+            for item in items
+            if item.get("access_token")
+            and (not keyword or keyword in str(item.get("email") or "").lower())
+            and (account_type in ("", "all") or str(item.get("type") or "Free") == account_type)
+            and (
+                status in ("", "all")
+                or (status == "upload_limited" and self._is_upload_limited(item, now, health_map.get(item.get("access_token") or "")))
+                or item.get("status") == status
+            )
+        ]
 
     def list_limited_tokens(self) -> list[str]:
         with self._lock:
@@ -1773,35 +1802,40 @@ class AccountService:
                 ))
             else:
                 candidate_tokens = list(self._accounts.keys())
+            candidate_accounts = {tok: dict(self._accounts[tok]) for tok in candidate_tokens}
 
-            if mode == "remove_upload_limited":
-                targets = [
+        health_map: dict[str, dict] = {}
+        if mode in {"remove_upload_limited", "clear_upload_limit"} and candidate_tokens:
+            health_map = image_runtime_repository.get_health_many(candidate_tokens)
+
+        if mode == "remove_upload_limited":
+            targets = [
+                tok for tok in candidate_tokens
+                if self._is_upload_limited(candidate_accounts[tok], now, health_map.get(tok))
+            ]
+        elif mode == "remove_rate_limited":
+            targets = [
+                tok for tok in candidate_tokens
+                if candidate_accounts[tok].get("status") == "限流"
+            ]
+        elif mode == "remove_abnormal":
+            targets = [
+                tok for tok in candidate_tokens
+                if candidate_accounts[tok].get("status") == "异常"
+            ]
+        elif mode == "clear_upload_limit":
+            targets = (
+                candidate_tokens
+                if scoped_tokens
+                else [
                     tok for tok in candidate_tokens
-                    if self._is_upload_limited(self._accounts[tok], now)
+                    if self._is_upload_limited(candidate_accounts[tok], now, health_map.get(tok))
+                    or candidate_accounts[tok].get("upload_limited_until")
+                    or candidate_accounts[tok].get("upload_limit_reason")
                 ]
-            elif mode == "remove_rate_limited":
-                targets = [
-                    tok for tok in candidate_tokens
-                    if self._accounts[tok].get("status") == "限流"
-                ]
-            elif mode == "remove_abnormal":
-                targets = [
-                    tok for tok in candidate_tokens
-                    if self._accounts[tok].get("status") == "异常"
-                ]
-            elif mode == "clear_upload_limit":
-                targets = (
-                    candidate_tokens
-                    if scoped_tokens
-                    else [
-                        tok for tok in candidate_tokens
-                        if self._is_upload_limited(self._accounts[tok], now)
-                        or self._accounts[tok].get("upload_limited_until")
-                        or self._accounts[tok].get("upload_limit_reason")
-                    ]
-                )
-            else:
-                raise ValueError(f"unsupported cleanup mode: {mode}")
+            )
+        else:
+            raise ValueError(f"unsupported cleanup mode: {mode}")
 
         if mode in {"remove_upload_limited", "remove_rate_limited", "remove_abnormal"}:
             if not targets:
