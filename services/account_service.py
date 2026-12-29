@@ -249,6 +249,8 @@ class AccountService:
         normalized["limits_progress"] = limits_progress if isinstance(limits_progress, list) else []
         normalized["default_model_slug"] = normalized.get("default_model_slug") or None
         normalized["restore_at"] = normalized.get("restore_at") or None
+        normalized["upload_limited_until"] = normalized.get("upload_limited_until") or None
+        normalized["upload_limit_reason"] = normalized.get("upload_limit_reason") or None
         normalized["success"] = int(normalized.get("success") or 0)
         normalized["fail"] = int(normalized.get("fail") or 0)
         normalized["invalid_count"] = int(normalized.get("invalid_count") or 0)
@@ -910,6 +912,7 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            excluded_tokens: set[str] | None = None,
     ) -> str:
         """从候选池中获取一个可用的图片生图 token。
 
@@ -917,7 +920,7 @@ class AccountService:
         限制最大尝试次数防止 token rotation 导致无限循环。
         """
         max_attempts = 20  # 防止无限循环
-        attempted_tokens: set[str] = set()
+        attempted_tokens: set[str] = set(excluded_tokens or set())
         for _attempt in range(max_attempts):
             access_token = self._acquire_next_candidate_token(
                 excluded_tokens=attempted_tokens,
@@ -1030,12 +1033,66 @@ class AccountService:
             account = self._accounts.get(access_token)
             return dict(account) if account else None
 
-    def list_accounts(self) -> list[dict]:
-        """返回所有账号的副本，并为每个账号附加当前图片在途数 image_inflight。
+    @classmethod
+    def _is_upload_limited(cls, account: dict, now: datetime | None = None) -> bool:
+        until = cls._parse_time(account.get("upload_limited_until"))
+        if until is None:
+            return False
+        ref_now = now or datetime.now(timezone.utc)
+        return until > ref_now
 
-        image_inflight 为内存态并发计数(账号正在生成、尚未结束的图片数)。号池空闲时
-        若某账号该值持续 > 0，说明其并发槽位泄漏、已被静默排除出调度，可借此在 UI 上诊断。
-        """
+    @staticmethod
+    def _extract_upload_limit_reason(error: str) -> str:
+        raw = str(error or "").strip()
+        if not raw:
+            return "upload_protection_limit_exceeded"
+        idx = raw.find("{")
+        if idx >= 0:
+            try:
+                parsed = json.loads(raw[idx:])
+                if isinstance(parsed, dict):
+                    detail = parsed.get("detail") if isinstance(parsed.get("detail"), dict) else parsed
+                    msg = str(detail.get("message") or "").strip()
+                    if msg:
+                        return msg[:200]
+                    reason = str(detail.get("reason") or detail.get("code") or "").strip()
+                    if reason:
+                        return reason[:200]
+            except Exception:
+                pass
+        return raw[:200]
+
+    @staticmethod
+    def _upload_cache_counts_safe() -> dict[str, int]:
+        try:
+            from services.openai_backend_api import get_upload_cache_counts
+            return get_upload_cache_counts()
+        except Exception:
+            return {}
+
+    def _enrich_account_runtime_fields(
+        self,
+        account: dict,
+        inflight: dict[str, int],
+        health_map: dict[str, dict],
+        upload_cache_counts: dict[str, int],
+        now: datetime,
+    ) -> dict:
+        from services.image_runtime_repository import account_health_key
+
+        token = account.get("access_token") or ""
+        account["image_inflight"] = int(inflight.get(token, 0))
+        account.update(health_map.get(token) or DEFAULT_HEALTH)
+        active_upload_limit = self._is_upload_limited(account, now)
+        account["upload_limited"] = active_upload_limit
+        if not active_upload_limit:
+            account["upload_limited_until"] = None
+            account["upload_limit_reason"] = None
+        account["upload_cache_count"] = int(upload_cache_counts.get(account_health_key(token), 0)) if token else 0
+        return account
+
+    def list_accounts(self) -> list[dict]:
+        """返回所有账号的副本，并为每个账号附加当前图片在途数 image_inflight、健康态与上传限流/缓存信息。"""
         with self._lock:
             items = [dict(item) for item in self._accounts.values()]
             inflight = dict(self._image_inflight)
@@ -1043,13 +1100,12 @@ class AccountService:
         # 避免管理界面刷新时把账号锁按住 N 次 SQLite 往返。
         tokens = [token for item in items if (token := item.get("access_token") or "")]
         health_map = image_runtime_repository.get_health_many(tokens) if tokens else {}
-        result = []
-        for account in items:
-            token = account.get("access_token") or ""
-            account["image_inflight"] = int(inflight.get(token, 0))
-            account.update(health_map.get(token) or DEFAULT_HEALTH)
-            result.append(account)
-        return result
+        upload_cache_counts = self._upload_cache_counts_safe()
+        now = datetime.now(timezone.utc)
+        return [
+            self._enrich_account_runtime_fields(account, inflight, health_map, upload_cache_counts, now)
+            for account in items
+        ]
 
     def list_accounts_page(
         self,
@@ -1072,26 +1128,47 @@ class AccountService:
         def type_of(item: dict) -> str:
             return str(item.get("type") or "Free")
 
-        summary = {"total": len(all_items), "active": 0, "limited": 0, "abnormal": 0, "disabled": 0, "quota": 0}
+        now = datetime.now(timezone.utc)
+        upload_cache_counts = self._upload_cache_counts_safe()
+        summary = {
+            "total": len(all_items),
+            "active": 0,
+            "limited": 0,
+            "abnormal": 0,
+            "disabled": 0,
+            "upload_limited": 0,
+            "upload_cache_entries": sum(upload_cache_counts.values()),
+            "quota": 0,
+        }
         status_keys = {"正常": "active", "限流": "limited", "异常": "abnormal", "禁用": "disabled"}
         for item in all_items:
             key = status_keys.get(item.get("status"))
             if key:
                 summary[key] += 1
+            if self._is_upload_limited(item, now):
+                summary["upload_limited"] += 1
             if item.get("status") == "正常":
                 summary["quota"] += max(0, int(item.get("quota") or 0))
         types = sorted({type_of(item) for item in all_items})
 
         keyword = str(query or "").strip().lower()
+
+        def matches_status(item: dict) -> bool:
+            if status in ("", "all"):
+                return True
+            if status == "upload_limited":
+                return self._is_upload_limited(item, now)
+            return item.get("status") == status
+
         matched = [
             item
             for item in all_items
             if (not keyword or keyword in str(item.get("email") or "").lower())
             and (account_type in ("", "all") or type_of(item) == account_type)
-            and (status in ("", "all") or item.get("status") == status)
+            and matches_status(item)
         ]
         # 状态标签计数跟随关键字和类型过滤，但不受状态过滤影响
-        status_counts = {"all": 0, "正常": 0, "限流": 0, "异常": 0, "禁用": 0}
+        status_counts = {"all": 0, "正常": 0, "限流": 0, "upload_limited": 0, "异常": 0, "禁用": 0}
         for item in all_items:
             if (not keyword or keyword in str(item.get("email") or "").lower()) and (
                 account_type in ("", "all") or type_of(item) == account_type
@@ -1099,6 +1176,8 @@ class AccountService:
                 status_counts["all"] += 1
                 if item.get("status") in status_counts:
                     status_counts[item["status"]] += 1
+                if self._is_upload_limited(item, now):
+                    status_counts["upload_limited"] += 1
         success = sum(int(item.get("success") or 0) for item in all_items)
         fail = sum(int(item.get("fail") or 0) for item in all_items)
         activity = {"inflight": sum(int(v) for v in inflight.values()), "success": success, "fail": fail}
@@ -1111,9 +1190,7 @@ class AccountService:
         tokens = [token for item in rows if (token := item.get("access_token") or "")]
         health_map = image_runtime_repository.get_health_many(tokens) if tokens else {}
         for account in rows:
-            token = account.get("access_token") or ""
-            account["image_inflight"] = int(inflight.get(token, 0))
-            account.update(health_map.get(token) or DEFAULT_HEALTH)
+            self._enrich_account_runtime_fields(account, inflight, health_map, upload_cache_counts, now)
         return {
             "items": rows,
             "total": total,
@@ -1129,6 +1206,7 @@ class AccountService:
     def list_account_briefs(self, query: str = "", account_type: str = "all", status: str = "all") -> list[dict]:
         """轻量列表：只含 access_token / status / quota，供批量操作使用，避免传输完整记录。"""
         keyword = str(query or "").strip().lower()
+        now = datetime.now(timezone.utc)
         with self._lock:
             items = list(self._accounts.values())
             return [
@@ -1141,7 +1219,11 @@ class AccountService:
                 if item.get("access_token")
                 and (not keyword or keyword in str(item.get("email") or "").lower())
                 and (account_type in ("", "all") or str(item.get("type") or "Free") == account_type)
-                and (status in ("", "all") or item.get("status") == status)
+                and (
+                    status in ("", "all")
+                    or (status == "upload_limited" and self._is_upload_limited(item, now))
+                    or item.get("status") == status
+                )
             ]
 
     def list_limited_tokens(self) -> list[str]:
@@ -1379,6 +1461,13 @@ class AccountService:
                 self._save_accounts()
                 log_service.add(LOG_TYPE_ACCOUNT, f"删除 {removed} 个账号", {"removed": removed})
             items = [dict(item) for item in self._accounts.values()]
+        if removed:
+            try:
+                from services.openai_backend_api import clear_upload_cache_for_account
+                for token in target_set:
+                    clear_upload_cache_for_account(token)
+            except Exception:
+                pass
         return {"removed": removed, "items": items}
 
     def update_account(self, access_token: str, updates: dict, quiet: bool = False) -> dict | None:
@@ -1529,6 +1618,266 @@ class AccountService:
             return dict(account)
         return None
 
+    def handle_upload_limit_exceeded(
+        self,
+        access_token: str,
+        event: str,
+        error: str = "",
+        *,
+        retry_after_secs: int | None = None,
+        restore_at: str | None = None,
+        release_image_slot: bool = True,
+    ) -> dict[str, Any]:
+        """账号触发 /backend-api/files 429 上传上限限流时的自动清理与隔离机制。
+
+        - 始终释放并发槽位、失效验证缓存并清理该账号的内存参考图上传缓存；
+        - 若开启 `auto_remove_upload_limited_accounts` 或 `auto_remove_rate_limited_accounts`，
+          直接将账号从号池移除并清理健康记录；
+        - 否则将账号标记为「限流」、写入 `upload_limited_until` 与 `restore_at` 并在熔断器中冷却至恢复时间，
+          冷却期内周期性刷新不会把该账号误重置为「正常」。
+        """
+        if not access_token:
+            return {"removed": False, "status": "", "restore_at": None}
+
+        if release_image_slot:
+            self.release_image_slot(access_token)
+        self.invalidate_image_validation_cache(access_token)
+
+        from services.openai_backend_api import (
+            DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS,
+            clear_upload_cache_for_account,
+            parse_upload_limit_retry_after_secs,
+        )
+
+        active_token = self.resolve_access_token(access_token)
+        clear_upload_cache_for_account(access_token)
+        if active_token != access_token:
+            clear_upload_cache_for_account(active_token)
+
+        now_dt = datetime.now(timezone.utc)
+        resolved_dt: datetime | None = self._parse_time(restore_at)
+        if resolved_dt is None or resolved_dt <= now_dt:
+            secs = retry_after_secs if (retry_after_secs and retry_after_secs > 0) else parse_upload_limit_retry_after_secs(error)
+            effective_secs = secs if (secs and secs > 0) else DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS
+            resolved_dt = now_dt + timedelta(seconds=effective_secs)
+        resolved_restore_at = resolved_dt.isoformat()
+        cooldown_until = resolved_dt.timestamp()
+
+        account = self.get_account(active_token)
+        email = str((account or {}).get("email") or "").strip()
+
+        if config.auto_remove_upload_limited_accounts or config.auto_remove_rate_limited_accounts:
+            removed = bool(self.delete_accounts([active_token]).get("removed"))
+            try:
+                image_runtime_repository.reset_health([active_token])
+            except Exception:
+                pass
+            log_service.add(
+                LOG_TYPE_ACCOUNT,
+                "自动清理上传限流账号",
+                {
+                    "source": event,
+                    "token": anonymize_token(active_token),
+                    "email": email,
+                    "restore_at": resolved_restore_at,
+                    "removed": removed,
+                    "error": str(error or "")[:500],
+                },
+            )
+            return {"removed": removed, "status": "已移除" if removed else "限流", "restore_at": resolved_restore_at}
+
+        image_runtime_repository.record_health_result(
+            active_token,
+            False,
+            failure_kind="rate_limit",
+            cooldown_until=cooldown_until,
+            error=str(error or "upload_protection_limit_exceeded")[:500],
+        )
+
+        with self._lock:
+            resolved_key = self._resolve_access_token_locked(active_token)
+            current = self._accounts.get(resolved_key)
+            if current is not None:
+                next_item = dict(current)
+                next_item["status"] = "限流"
+                next_item["upload_limited_until"] = resolved_restore_at
+                next_item["upload_limit_reason"] = self._extract_upload_limit_reason(error)
+                existing_restore = self._parse_time(current.get("restore_at"))
+                if existing_restore is None or resolved_dt > existing_restore:
+                    next_item["restore_at"] = resolved_restore_at
+                next_item["fail"] = int(next_item.get("fail") or 0) + 1
+                next_item["last_used_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                next_item["last_refresh_error"] = str(error or "upload_protection_limit_exceeded")[:500]
+                next_item["last_refresh_error_at"] = now_dt.isoformat()
+                normalized = self._normalize_account(next_item)
+                if normalized is not None:
+                    self._accounts[resolved_key] = normalized
+                    self._save_accounts()
+
+        log_service.add(
+            LOG_TYPE_ACCOUNT,
+            "账号触发文件上传上限-标记限流",
+            {
+                "source": event,
+                "token": anonymize_token(active_token),
+                "email": email,
+                "restore_at": resolved_restore_at,
+                "error": str(error or "")[:500],
+            },
+        )
+        return {"removed": False, "status": "限流", "restore_at": resolved_restore_at}
+
+    def cleanup_accounts(
+        self,
+        mode: str,
+        access_tokens: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """批量或一键清理号池中的上传限流/限流/异常账号与上传缓存。
+
+        mode:
+        - `remove_upload_limited`: 移除上传限流中的账号（传 access_tokens 时仅限其中）
+        - `remove_rate_limited`: 移除所有「限流」账号（传 access_tokens 时仅限其中）
+        - `remove_abnormal`: 移除所有「异常」账号（传 access_tokens 时仅限其中）
+        - `clear_upload_limit`: 清除上传限流标记与冷却时间、清理上传缓存并重置健康状态
+        - `clear_upload_cache`: 仅清空参考图内存上传缓存
+        """
+        from services.openai_backend_api import clear_all_upload_cache, clear_upload_cache_for_account
+
+        now = datetime.now(timezone.utc)
+        scoped_tokens = [str(tok or "").strip() for tok in (access_tokens or []) if str(tok or "").strip()]
+
+        if mode == "clear_upload_cache":
+            if scoped_tokens:
+                cache_cleared = 0
+                with self._lock:
+                    resolved = [self._resolve_access_token_locked(tok) for tok in scoped_tokens]
+                for tok in dict.fromkeys(resolved):
+                    cache_cleared += clear_upload_cache_for_account(tok)
+                affected = len(dict.fromkeys(resolved))
+            else:
+                cache_cleared = clear_all_upload_cache()
+                affected = cache_cleared
+            log_service.add(
+                LOG_TYPE_ACCOUNT,
+                f"清理参考图上传缓存 {cache_cleared} 条",
+                {"mode": mode, "cache_cleared": cache_cleared, "scoped": bool(scoped_tokens)},
+            )
+            return {"mode": mode, "affected": affected, "removed": 0, "cleared": affected, "cache_cleared": cache_cleared}
+
+        with self._lock:
+            if scoped_tokens:
+                candidate_tokens = list(dict.fromkeys(
+                    resolved
+                    for tok in scoped_tokens
+                    if (resolved := self._resolve_access_token_locked(tok)) in self._accounts
+                ))
+            else:
+                candidate_tokens = list(self._accounts.keys())
+
+            if mode == "remove_upload_limited":
+                targets = [
+                    tok for tok in candidate_tokens
+                    if self._is_upload_limited(self._accounts[tok], now)
+                ]
+            elif mode == "remove_rate_limited":
+                targets = [
+                    tok for tok in candidate_tokens
+                    if self._accounts[tok].get("status") == "限流"
+                ]
+            elif mode == "remove_abnormal":
+                targets = [
+                    tok for tok in candidate_tokens
+                    if self._accounts[tok].get("status") == "异常"
+                ]
+            elif mode == "clear_upload_limit":
+                targets = (
+                    candidate_tokens
+                    if scoped_tokens
+                    else [
+                        tok for tok in candidate_tokens
+                        if self._is_upload_limited(self._accounts[tok], now)
+                        or self._accounts[tok].get("upload_limited_until")
+                        or self._accounts[tok].get("upload_limit_reason")
+                    ]
+                )
+            else:
+                raise ValueError(f"unsupported cleanup mode: {mode}")
+
+        if mode in {"remove_upload_limited", "remove_rate_limited", "remove_abnormal"}:
+            if not targets:
+                return {"mode": mode, "affected": 0, "removed": 0, "cleared": 0, "cache_cleared": 0}
+            cache_cleared = sum(clear_upload_cache_for_account(tok) for tok in targets)
+            res = self.delete_accounts(targets)
+            removed = int(res.get("removed") or 0)
+            try:
+                image_runtime_repository.reset_health(targets)
+            except Exception:
+                pass
+            labels = {
+                "remove_upload_limited": "一键清理上传限流账号",
+                "remove_rate_limited": "一键清理限流账号",
+                "remove_abnormal": "一键清理异常账号",
+            }
+            log_service.add(
+                LOG_TYPE_ACCOUNT,
+                f"{labels[mode]} {removed} 个",
+                {"mode": mode, "removed": removed, "cache_cleared": cache_cleared, "scoped": bool(scoped_tokens)},
+            )
+            return {
+                "mode": mode,
+                "affected": removed,
+                "removed": removed,
+                "cleared": 0,
+                "cache_cleared": cache_cleared,
+            }
+
+        # mode == "clear_upload_limit"
+        cleared = 0
+        cache_cleared = 0
+        with self._lock:
+            for tok in targets:
+                current = self._accounts.get(tok)
+                if current is None:
+                    continue
+                next_item = dict(current)
+                prev_until = next_item.get("upload_limited_until")
+                next_item["upload_limited_until"] = None
+                next_item["upload_limit_reason"] = None
+                if prev_until and next_item.get("restore_at") == prev_until:
+                    next_item["restore_at"] = None
+                if next_item.get("status") == "限流" and int(next_item.get("quota") or 0) > 0:
+                    next_item["status"] = "正常"
+                next_item["last_refresh_error"] = None
+                next_item["last_refresh_error_at"] = None
+                normalized = self._normalize_account(next_item)
+                if normalized is not None:
+                    self._accounts[tok] = normalized
+                    cleared += 1
+                self._image_scheduler_current.pop(tok, None)
+                self._image_validation_cache.pop(tok, None)
+            if cleared:
+                self._save_accounts()
+
+        for tok in targets:
+            cache_cleared += clear_upload_cache_for_account(tok)
+        if targets:
+            try:
+                image_runtime_repository.reset_health(targets)
+            except Exception:
+                pass
+        log_service.add(
+            LOG_TYPE_ACCOUNT,
+            f"重置上传限流冷却 {cleared} 个账号（清理缓存 {cache_cleared} 条）",
+            {"mode": mode, "cleared": cleared, "cache_cleared": cache_cleared, "scoped": bool(scoped_tokens)},
+        )
+        return {
+            "mode": mode,
+            "affected": cleared,
+            "removed": 0,
+            "cleared": cleared,
+            "cache_cleared": cache_cleared,
+        }
+
     def reset_image_health(self, access_tokens: list[str]) -> dict[str, object]:
         tokens = list(dict.fromkeys(str(token or "").strip() for token in access_tokens if str(token or "").strip()))
         with self._lock:
@@ -1597,6 +1946,24 @@ class AccountService:
                     self.remove_invalid_token(active_token, event)
                 raise
         self._record_refresh_success(active_token)
+        # 若账号仍处于文件上传限流冷却期内，保留「限流」状态与恢复时间，避免周期刷新误把账号恢复为正常
+        existing = self.get_account(active_token) or {}
+        upload_limited_until = self._parse_time(existing.get("upload_limited_until"))
+        now_dt = datetime.now(timezone.utc)
+        if upload_limited_until is not None:
+            if upload_limited_until > now_dt:
+                result = dict(result)
+                result["status"] = "限流"
+                result["upload_limited_until"] = existing.get("upload_limited_until")
+                if existing.get("upload_limit_reason"):
+                    result["upload_limit_reason"] = existing.get("upload_limit_reason")
+                remote_restore = self._parse_time(result.get("restore_at"))
+                if remote_restore is None or upload_limited_until > remote_restore:
+                    result["restore_at"] = existing.get("upload_limited_until")
+            else:
+                result = dict(result)
+                result["upload_limited_until"] = None
+                result["upload_limit_reason"] = None
         return self.update_account(active_token, result)
 
     # ---- 刷新进度追踪 ----

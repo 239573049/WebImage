@@ -5,6 +5,7 @@ import {
   Box,
   ChevronDown,
   Download,
+  Eraser,
   HeartPulse,
   Link2,
   LoaderCircle,
@@ -12,6 +13,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { motion } from "motion/react";
@@ -51,6 +53,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  cleanupAccounts,
   deleteAccounts,
   fetchAccountBriefs,
   fetchAccountsPage,
@@ -66,6 +69,7 @@ import {
   updateAccount,
   type Account,
   type AccountBrief,
+  type AccountCleanupMode,
   type AccountPageResponse,
   type AccountRefreshResponse,
   type AccountStatus,
@@ -95,18 +99,22 @@ const accountStatusOptions: { label: string; value: AccountStatus | "all" }[] = 
   { label: "禁用", value: "禁用" },
 ];
 
+type StatusFilterValue = AccountStatus | "all" | "upload_limited";
+
 /** 状态标签页：计数直接显示在标签上，代替原来的六张指标卡 */
-const statusTabs: { label: string; value: AccountStatus | "all" }[] = [
+const statusTabs: { label: string; value: StatusFilterValue }[] = [
   { label: "全部", value: "all" },
   { label: "正常", value: "正常" },
   { label: "限流", value: "限流" },
+  { label: "上传限流", value: "upload_limited" },
   { label: "异常", value: "异常" },
   { label: "禁用", value: "禁用" },
 ];
 
-const statusDotClass: Record<AccountStatus, string> = {
+const statusDotClass: Record<AccountStatus | "upload_limited", string> = {
   正常: "bg-success",
   限流: "bg-warning",
+  upload_limited: "bg-warning",
   异常: "bg-destructive",
   禁用: "bg-muted-foreground",
 };
@@ -133,8 +141,24 @@ const healthStateLabel: Record<string, string> = {
   half_open: "半开",
 };
 
-const emptySummary = { total: 0, active: 0, limited: 0, abnormal: 0, disabled: 0, quota: 0 };
-const emptyStatusCounts: AccountPageResponse["status_counts"] = { all: 0, 正常: 0, 限流: 0, 异常: 0, 禁用: 0 };
+const emptySummary: PoolSummary = {
+  total: 0,
+  active: 0,
+  limited: 0,
+  abnormal: 0,
+  disabled: 0,
+  upload_limited: 0,
+  upload_cache_entries: 0,
+  quota: 0,
+};
+const emptyStatusCounts: AccountPageResponse["status_counts"] = {
+  all: 0,
+  正常: 0,
+  限流: 0,
+  upload_limited: 0,
+  异常: 0,
+  禁用: 0,
+};
 
 type PoolSummary = {
   total: number;
@@ -142,6 +166,8 @@ type PoolSummary = {
   limited: number;
   abnormal: number;
   disabled: number;
+  upload_limited?: number;
+  upload_cache_entries?: number;
   /** 正常账号的剩余额度合计 */
   quota: number;
 };
@@ -350,7 +376,7 @@ function AccountsPageContent() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<AccountStatus | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilterValue>("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState("10");
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
@@ -365,6 +391,7 @@ function AccountsPageContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshingTokens, setRefreshingTokens] = useState<Set<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isCleaning, setIsCleaning] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRelogining, setIsRelogining] = useState(false);
   const [isResettingHealth, setIsResettingHealth] = useState(false);
@@ -532,8 +559,42 @@ function AccountsPageContent() {
   };
 
   const handleDeleteAbnormal = async () => {
-    const briefs = await fetchBriefsSafe({ status: "异常" });
-    await handleDeleteTokens(briefs.map((item) => item.access_token));
+    await handleCleanup("remove_abnormal");
+  };
+
+  const handleCleanup = async (mode: AccountCleanupMode, tokens: string[] = []) => {
+    setIsCleaning(true);
+    try {
+      const res = await cleanupAccounts(mode, tokens);
+      if (mode.startsWith("remove_") && tokens.length > 0) {
+        const tokenSet = new Set(tokens);
+        setSelectedIds((prev) => prev.filter((id) => !tokenSet.has(id)));
+      } else if (mode.startsWith("remove_")) {
+        setSelectedIds([]);
+      }
+      await loadAccounts(true);
+
+      if (mode === "remove_upload_limited") {
+        toast.success(res.removed > 0 ? `已清理 ${res.removed} 个上传限流账号` : "当前没有上传限流账号需要清理");
+      } else if (mode === "remove_rate_limited") {
+        toast.success(res.removed > 0 ? `已清理 ${res.removed} 个限流账号` : "当前没有限流账号需要清理");
+      } else if (mode === "remove_abnormal") {
+        toast.success(res.removed > 0 ? `已清理 ${res.removed} 个异常账号` : "当前没有异常账号需要清理");
+      } else if (mode === "clear_upload_limit") {
+        toast.success(
+          res.cleared > 0 || res.cache_cleared > 0
+            ? `已重置 ${res.cleared} 个账号的上传冷却与健康状态（清理缓存 ${res.cache_cleared} 条）`
+            : "当前没有需要重置的上传限流账号",
+        );
+      } else {
+        toast.success(res.cache_cleared > 0 ? `已清空 ${res.cache_cleared} 条参考图上传缓存` : "当前没有可清理的上传缓存");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "清理失败";
+      toast.error(message);
+    } finally {
+      setIsCleaning(false);
+    }
   };
 
   const handleDeleteTokens = async (tokens: string[]) => {
@@ -983,17 +1044,21 @@ function AccountsPageContent() {
   const liveSummary = refreshSummary ?? summary;
 
   // 标签计数跟随搜索和类型筛选；没有筛选时用汇总，批量刷新过程中会实时跳动
-  const statusCounts = useMemo<Record<AccountStatus | "all", number>>(() => {
+  const statusCounts = useMemo<Record<StatusFilterValue, number>>(() => {
     if (!query.trim() && typeFilter === "all") {
       return {
         all: liveSummary.total,
         正常: liveSummary.active,
         限流: liveSummary.limited,
+        upload_limited: liveSummary.upload_limited ?? serverStatusCounts.upload_limited ?? 0,
         异常: liveSummary.abnormal,
         禁用: liveSummary.disabled,
       };
     }
-    return serverStatusCounts;
+    return {
+      ...serverStatusCounts,
+      upload_limited: serverStatusCounts.upload_limited ?? 0,
+    };
   }, [liveSummary, query, typeFilter, serverStatusCounts]);
 
   const poolActivity = useMemo(() => {
@@ -1016,7 +1081,10 @@ function AccountsPageContent() {
 
   const someCurrentSelected =
     !allCurrentSelected && currentRows.some((row) => selectedIds.includes(row.access_token));
-  const isBusy = isLoading || isRefreshing || isDeleting;
+  const isBusy = isLoading || isRefreshing || isDeleting || isCleaning;
+  const uploadLimitedTotal = liveSummary.upload_limited ?? serverStatusCounts.upload_limited ?? 0;
+  const uploadCacheTotal = liveSummary.upload_cache_entries ?? 0;
+  const cleanableCount = uploadLimitedTotal + liveSummary.abnormal;
 
   return (
     <PageEnter className="space-y-3">
@@ -1029,10 +1097,122 @@ function AccountsPageContent() {
             </HeaderStat>
             <HeaderStat label="在途">{poolActivity.inflight}</HeaderStat>
             <HeaderStat label="成功率">{poolActivity.successRate}</HeaderStat>
+            {uploadLimitedTotal > 0 ? (
+              <HeaderStat label="上传限流">
+                <span className="text-warning">{uploadLimitedTotal}</span>
+              </HeaderStat>
+            ) : null}
+            {uploadCacheTotal > 0 ? (
+              <HeaderStat label="上传缓存">{uploadCacheTotal}</HeaderStat>
+            ) : null}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="sm" disabled={isBusy || serverSummary.total === 0}>
+                <Sparkles className="size-4 text-muted-foreground" />
+                一键清理
+                {cleanableCount > 0 ? (
+                  <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-warning/20 px-1.5 text-[11px] font-semibold text-warning tabular-nums">
+                    {cleanableCount}
+                  </span>
+                ) : null}
+                <ChevronDown className="size-3.5 text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[300px] space-y-1.5 p-2.5">
+              <div className="px-1.5 pb-1 text-xs font-semibold text-foreground">号池一键清理</div>
+              <ConfirmPopover
+                tone="danger"
+                align="end"
+                icon={<Trash2 className="size-3.5" />}
+                title={`移除全部 ${uploadLimitedTotal} 个上传限流账号？`}
+                description="将删除所有触发 /backend-api/files 429 上传上限的账号并清理其上传缓存，删除后无法恢复。"
+                confirmLabel="确认移除"
+                cancelLabel="取消"
+                pendingLabel="清理中"
+                successLabel="已清理"
+                errorTitle="清理失败"
+                retryLabel="重试"
+                disabled={isBusy || uploadLimitedTotal === 0}
+                onConfirm={() => handleCleanup("remove_upload_limited")}
+                width={280}
+                className="w-full justify-between"
+              >
+                <span>移除全部上传限流</span>
+                <span className="font-mono text-xs tabular-nums">{uploadLimitedTotal}</span>
+              </ConfirmPopover>
+              <ConfirmPopover
+                tone="danger"
+                align="end"
+                icon={<Trash2 className="size-3.5" />}
+                title={`移除全部 ${liveSummary.limited} 个限流账号？`}
+                description="将删除号池中所有状态为「限流」的账号（含上传限流与额度耗尽账号），删除后无法恢复。"
+                confirmLabel="确认移除"
+                cancelLabel="取消"
+                pendingLabel="清理中"
+                successLabel="已清理"
+                errorTitle="清理失败"
+                retryLabel="重试"
+                disabled={isBusy || liveSummary.limited === 0}
+                onConfirm={() => handleCleanup("remove_rate_limited")}
+                width={280}
+                className="w-full justify-between"
+              >
+                <span>移除全部限流账号</span>
+                <span className="font-mono text-xs tabular-nums">{liveSummary.limited}</span>
+              </ConfirmPopover>
+              <ConfirmPopover
+                tone="danger"
+                align="end"
+                icon={<Trash2 className="size-3.5" />}
+                title={`移除全部 ${liveSummary.abnormal} 个异常账号？`}
+                description="删除后无法恢复，也无法再对这些账号尝试密码恢复登录。"
+                confirmLabel="确认移除"
+                cancelLabel="取消"
+                pendingLabel="清理中"
+                successLabel="已清理"
+                errorTitle="清理失败"
+                retryLabel="重试"
+                disabled={isBusy || liveSummary.abnormal === 0}
+                onConfirm={() => handleCleanup("remove_abnormal")}
+                width={280}
+                className="w-full justify-between"
+              >
+                <span>移除全部异常账号</span>
+                <span className="font-mono text-xs tabular-nums">{liveSummary.abnormal}</span>
+              </ConfirmPopover>
+              <div className="my-1 border-t border-border" />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-between font-normal"
+                disabled={isBusy || uploadLimitedTotal === 0}
+                onClick={() => void handleCleanup("clear_upload_limit")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Eraser className="size-3.5 text-muted-foreground" />
+                  重置全部上传限流冷却
+                </span>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">{uploadLimitedTotal}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-between font-normal"
+                disabled={isBusy || uploadCacheTotal === 0}
+                onClick={() => void handleCleanup("clear_upload_cache")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Eraser className="size-3.5 text-muted-foreground" />
+                  清空参考图上传缓存
+                </span>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">{uploadCacheTotal}</span>
+              </Button>
+            </PopoverContent>
+          </Popover>
           <Popover>
             <PopoverTrigger asChild>
               <Button variant="outline" size="sm" className="group/models">
@@ -1274,6 +1454,55 @@ function AccountsPageContent() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 lg:p-0">
+              {statusFilter === "upload_limited" && (serverStatusCounts.upload_limited ?? 0) > 0 ? (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => void handleCleanup("clear_upload_limit")}
+                  >
+                    <Eraser className="size-3.5" />
+                    重置全部冷却
+                  </Button>
+                  <ConfirmPopover
+                    tone="danger"
+                    align="end"
+                    icon={<Trash2 className="size-3.5" />}
+                    title={`移除全部 ${serverStatusCounts.upload_limited} 个上传限流账号？`}
+                    description="删除后无法恢复，将同时清理它们的参考图上传缓存。"
+                    confirmLabel="确认移除"
+                    cancelLabel="取消"
+                    pendingLabel="移除中"
+                    successLabel="已移除"
+                    errorTitle="移除失败"
+                    retryLabel="重试"
+                    disabled={isBusy}
+                    onConfirm={() => handleCleanup("remove_upload_limited")}
+                  >
+                    移除全部上传限流
+                  </ConfirmPopover>
+                </>
+              ) : null}
+              {statusFilter === "限流" && serverStatusCounts.限流 > 0 ? (
+                <ConfirmPopover
+                  tone="danger"
+                  align="end"
+                  icon={<Trash2 className="size-3.5" />}
+                  title={`移除全部 ${serverStatusCounts.限流} 个限流账号？`}
+                  description="删除所有处于限流状态的账号，删除后无法恢复。"
+                  confirmLabel="确认移除"
+                  cancelLabel="取消"
+                  pendingLabel="移除中"
+                  successLabel="已移除"
+                  errorTitle="移除失败"
+                  retryLabel="重试"
+                  disabled={isBusy}
+                  onConfirm={() => handleCleanup("remove_rate_limited")}
+                >
+                  移除全部限流
+                </ConfirmPopover>
+              ) : null}
               {statusFilter === "异常" && serverStatusCounts.异常 > 0 ? (
                 <ConfirmPopover
                   tone="danger"
@@ -1350,7 +1579,7 @@ function AccountsPageContent() {
 
           {currentRows.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1060px] text-left text-[13px] tabular-nums">
+              <table className="w-full min-w-[1220px] text-left text-[13px] tabular-nums">
                 <thead className="text-xs text-muted-foreground">
                   <tr className="border-b border-border [&>th]:h-8 [&>th]:px-2.5 [&>th]:font-medium [&>th]:whitespace-nowrap">
                     <th className="w-10 !pr-0 !pl-3.5">
@@ -1362,6 +1591,7 @@ function AccountsPageContent() {
                     </th>
                     <th>账号</th>
                     <th>状态</th>
+                    <th>上传 / 原因</th>
                     <th>类型</th>
                     <th className="text-right">额度</th>
                     <th>恢复</th>
@@ -1371,7 +1601,7 @@ function AccountsPageContent() {
                     <th className="text-right">失败</th>
                     <th>代理</th>
                     <th>创建</th>
-                    <th className="w-[92px]">
+                    <th className="w-[116px]">
                       <span className="sr-only">操作</span>
                     </th>
                   </tr>
@@ -1382,6 +1612,14 @@ function AccountsPageContent() {
                     const label = account.email ?? maskToken(account.access_token);
                     const health = getHealthInfo(account);
                     const restore = formatRestoreAt(account.restore_at);
+                    const uploadRestore = formatRestoreAt(account.upload_limited_until);
+                    const uploadLimited = Boolean(account.upload_limited);
+                    const uploadCacheCount = account.upload_cache_count ?? 0;
+                    const errorHint =
+                      (uploadLimited ? account.upload_limit_reason : null) ||
+                      account.last_refresh_error ||
+                      account.health_last_error ||
+                      "";
                     const inflight = account.image_inflight ?? 0;
                     const isRowRefreshing = refreshingTokens.has(account.access_token);
 
@@ -1427,9 +1665,47 @@ function AccountsPageContent() {
                           <StatusDot
                             size="sm"
                             status={statusDotPreset[account.status]}
-                            label={account.status}
+                            label={uploadLimited ? "上传限流" : account.status}
                             pulse={account.status === "正常" && inflight > 0}
                           />
+                        </td>
+                        <td className="text-xs">
+                          <div className="flex max-w-[240px] items-center gap-1.5">
+                            {uploadLimited ? (
+                              <span
+                                className="inline-flex shrink-0 items-center rounded-md bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning"
+                                title={[
+                                  uploadRestore.absolute !== "—" ? `冷却截止：${uploadRestore.absolute}` : null,
+                                  errorHint ? `原因：${errorHint}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join("\n")}
+                              >
+                                429{uploadRestore.relative ? ` · ${uploadRestore.relative}` : ""}
+                              </span>
+                            ) : null}
+                            {uploadCacheCount > 0 ? (
+                              <span
+                                className="inline-flex shrink-0 items-center rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                                title={`内存中已缓存 ${uploadCacheCount} 条参考图上传元数据`}
+                              >
+                                缓存 {uploadCacheCount}
+                              </span>
+                            ) : null}
+                            {errorHint ? (
+                              <span
+                                className={cn(
+                                  "truncate",
+                                  uploadLimited ? "text-warning/90" : "text-muted-foreground",
+                                )}
+                                title={errorHint}
+                              >
+                                {errorHint}
+                              </span>
+                            ) : !uploadLimited && uploadCacheCount === 0 ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : null}
+                          </div>
                         </td>
                         <td>
                           {displayAccountType(account)}
@@ -1483,6 +1759,19 @@ function AccountsPageContent() {
                               isRowRefreshing ? "opacity-100" : "",
                             )}
                           >
+                            {uploadLimited || uploadCacheCount > 0 ? (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                className="size-7 rounded-md text-warning hover:text-warning"
+                                aria-label={`清理 ${label} 上传冷却与缓存`}
+                                title="清除上传限流冷却与内存上传缓存"
+                                onClick={() => void handleCleanup("clear_upload_limit", [account.access_token])}
+                                disabled={isBusy}
+                              >
+                                <Eraser className="size-3.5" />
+                              </Button>
+                            ) : null}
                             <Button
                               variant="ghost"
                               size="icon-sm"
@@ -1599,6 +1888,23 @@ function AccountsPageContent() {
                 disabled: isResettingHealth,
                 title: "清除选中账号的健康分/熔断状态，立即重新参与图片调度",
                 onClick: () => void handleResetHealth(selectedTokens),
+              },
+              {
+                label: "清理冷却/缓存",
+                icon: <Eraser className="size-3.5" />,
+                loading: isCleaning,
+                disabled: isCleaning,
+                title: "清除选中账号的上传限流冷却标记、健康熔断与参考图上传缓存",
+                onClick: () => void handleCleanup("clear_upload_limit", selectedTokens),
+              },
+              {
+                label: "清理上传限流",
+                icon: <Sparkles className="size-3.5" />,
+                destructive: true,
+                loading: isCleaning,
+                disabled: isCleaning,
+                title: "仅移除选中账号中处于上传限流状态的账号",
+                onClick: () => void handleCleanup("remove_upload_limited", selectedTokens),
               },
               {
                 label: "删除",

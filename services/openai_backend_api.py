@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from collections.abc import Callable
@@ -38,14 +39,175 @@ from utils.turnstile import solve_turnstile_token
 _UPLOAD_CACHE: dict[tuple[str, str], tuple[float, Dict[str, Any]]] = {}
 _UPLOAD_CACHE_LOCK = threading.Lock()
 
+
+def clear_upload_cache_for_account(access_token: str) -> int:
+    """清理指定账号在内存中的参考图上传缓存。"""
+    token = str(access_token or "").strip()
+    if not token:
+        return 0
+    key_prefix = account_health_key(token)
+    with _UPLOAD_CACHE_LOCK:
+        stale_keys = [cache_key for cache_key in _UPLOAD_CACHE if cache_key[0] == key_prefix]
+        for cache_key in stale_keys:
+            _UPLOAD_CACHE.pop(cache_key, None)
+    return len(stale_keys)
+
+
+def clear_all_upload_cache() -> int:
+    """清空内存中所有账号的参考图上传缓存。"""
+    with _UPLOAD_CACHE_LOCK:
+        removed = len(_UPLOAD_CACHE)
+        _UPLOAD_CACHE.clear()
+    return removed
+
+
+def get_upload_cache_counts() -> dict[str, int]:
+    """统计每个 account_key 当前未过期的参考图上传缓存条数。"""
+    ttl = float(config.image_upload_cache_ttl_secs)
+    if ttl <= 0:
+        return {}
+    now = time.time()
+    counts: dict[str, int] = {}
+    with _UPLOAD_CACHE_LOCK:
+        expired = [cache_key for cache_key, entry in _UPLOAD_CACHE.items() if now - entry[0] >= ttl]
+        for cache_key in expired:
+            _UPLOAD_CACHE.pop(cache_key, None)
+        for account_key, _sha in _UPLOAD_CACHE:
+            counts[account_key] = counts.get(account_key, 0) + 1
+    return counts
+
+
 # 首页 PoW 脚本引导缓存：按代理出口缓存 5 分钟，高并发下避免每个任务都拉取首页
 _BOOTSTRAP_CACHE: dict[str, tuple[float, list[str], str]] = {}
 _BOOTSTRAP_CACHE_LOCK = threading.Lock()
 _BOOTSTRAP_CACHE_TTL_SECS = 300.0
 
 
+DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS = 12 * 3600
+
+_UPLOAD_LIMIT_UNIT_SECONDS = {
+    "天": 86400,
+    "日": 86400,
+    "day": 86400,
+    "days": 86400,
+    "d": 86400,
+    "小时": 3600,
+    "时": 3600,
+    "hour": 3600,
+    "hours": 3600,
+    "hr": 3600,
+    "hrs": 3600,
+    "h": 3600,
+    "分钟": 60,
+    "分": 60,
+    "minute": 60,
+    "minutes": 60,
+    "min": 60,
+    "mins": 60,
+    "m": 60,
+    "秒": 1,
+    "second": 1,
+    "seconds": 1,
+    "sec": 1,
+    "secs": 1,
+    "s": 1,
+}
+_UPLOAD_LIMIT_DURATION_RE = re.compile(
+    r"(\d+)\s*(天|日|小时|分钟|秒|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|时|分)\b|(\d+)\s*(天|日|小时|分钟|秒|时|分)",
+    re.IGNORECASE,
+)
+
+
+def parse_upload_limit_retry_after_secs(
+    message: str = "",
+    *,
+    headers: Any = None,
+    payload: Any = None,
+) -> int | None:
+    """从 429 响应头、JSON detail 或错误文本中解析文件上传限流的冷却秒数。"""
+    if headers is not None and hasattr(headers, "get"):
+        retry_after = str(headers.get("retry-after") or headers.get("Retry-After") or "").strip()
+        if retry_after.isdigit() and int(retry_after) > 0:
+            return int(retry_after)
+
+    detail: dict[str, Any] = {}
+    if isinstance(payload, dict):
+        nested = payload.get("detail")
+        detail = nested if isinstance(nested, dict) else payload
+        for key in ("retry_after", "retry_after_seconds", "resets_in_seconds", "reset_after_seconds"):
+            raw_val = detail.get(key)
+            if isinstance(raw_val, (int, float)) and raw_val > 0:
+                return int(raw_val)
+            if isinstance(raw_val, str) and raw_val.strip().isdigit() and int(raw_val.strip()) > 0:
+                return int(raw_val.strip())
+        resets_at = detail.get("resets_at") or detail.get("reset_at")
+        if isinstance(resets_at, (int, float)) and resets_at > time.time():
+            return max(1, int(resets_at - time.time()))
+        if isinstance(resets_at, str) and resets_at.strip():
+            try:
+                parsed_dt = datetime.fromisoformat(resets_at.strip().replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is None:
+                    parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                delta = int((parsed_dt - datetime.now(timezone.utc)).total_seconds())
+                if delta > 0:
+                    return delta
+            except ValueError:
+                pass
+
+    text = str(message or "").strip()
+    if not text and isinstance(detail, dict):
+        text = str(detail.get("message") or "").strip()
+    if not text:
+        return None
+
+    total_secs = 0
+    for match in _UPLOAD_LIMIT_DURATION_RE.finditer(text):
+        num_str = match.group(1) or match.group(3)
+        unit_str = (match.group(2) or match.group(4) or "").lower()
+        multiplier = _UPLOAD_LIMIT_UNIT_SECONDS.get(unit_str, 0)
+        if num_str and multiplier > 0:
+            total_secs += int(num_str) * multiplier
+    return total_secs if total_secs > 0 else None
+
+
+def is_upload_limit_error(error: object) -> bool:
+    """判断异常或错误信息是否为文件上传上限限流（upload_protection_limit_exceeded）。"""
+    if isinstance(error, UploadLimitExceededError):
+        return True
+    text = str(error or "")
+    lowered = text.lower()
+    if "upload_protection_limit_exceeded" in lowered:
+        return True
+    if "文件上传上限" in text or "file upload limit" in lowered or "upload limit" in lowered:
+        return True
+    if "/backend-api/files" in lowered and ("429" in lowered or "throttled" in lowered):
+        return True
+    return False
+
+
 class InvalidAccessTokenError(RuntimeError):
     pass
+
+
+class UploadLimitExceededError(RuntimeError):
+    """账号触发 /backend-api/files 上传上限限流（429 upload_protection_limit_exceeded）。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 429,
+        reason: str = "upload_protection_limit_exceeded",
+        retry_after_secs: int | None = None,
+        restore_at: str | None = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason
+        self.retry_after_secs = retry_after_secs
+        self.restore_at = restore_at
+        self.detail = dict(detail) if isinstance(detail, dict) else {}
 
 
 class ImageTaskError(RuntimeError):
@@ -1029,6 +1191,9 @@ class OpenAIBackendAPI:
                     return dict(entry[1])
         try:
             meta = self._do_upload_image(data, file_name)
+        except UploadLimitExceededError:
+            # 触发上传上限限流时立刻向上抛出，由账号调度层清理/隔离并切换账号，不再同账号重试
+            raise
         except Exception:
             # 上传失败重试一次（网络抖动/上游瞬时错误）
             meta = self._do_upload_image(data, file_name)
@@ -1040,6 +1205,49 @@ class OpenAIBackendAPI:
                     _UPLOAD_CACHE.pop(key, None)
         return meta
 
+    @staticmethod
+    def _raise_if_upload_limit_exceeded(response: requests.Response, path: str) -> None:
+        if getattr(response, "status_code", 0) != 429:
+            return
+        raw_text = str(getattr(response, "text", "") or "")
+        payload: dict[str, Any] = {}
+        try:
+            parsed = response.json() if raw_text else {}
+            if isinstance(parsed, dict):
+                payload = parsed
+        except Exception:
+            payload = {}
+        detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else payload
+        reason = str(detail.get("reason") or detail.get("code") or detail.get("error_code") or "").strip()
+        detail_msg = str(detail.get("message") or "").strip()
+        lowered = (raw_text + " " + reason + " " + detail_msg).lower()
+        is_upload_limit = (
+            reason == "upload_protection_limit_exceeded"
+            or detail.get("code") == "throttled"
+            or detail.get("type") == "throttled"
+            or "upload_protection_limit_exceeded" in lowered
+            or "文件上传上限" in raw_text
+            or "upload limit" in lowered
+            or path == "/backend-api/files"
+        )
+        if not is_upload_limit:
+            return
+        retry_after_secs = parse_upload_limit_retry_after_secs(
+            detail_msg or raw_text,
+            headers=getattr(response, "headers", None),
+            payload=payload,
+        )
+        effective_secs = retry_after_secs if (retry_after_secs and retry_after_secs > 0) else DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS
+        restore_at = (datetime.now(timezone.utc) + timedelta(seconds=effective_secs)).isoformat()
+        raise UploadLimitExceededError(
+            f"{path} failed: status={response.status_code}, body={raw_text}",
+            status_code=429,
+            reason=reason or "upload_protection_limit_exceeded",
+            retry_after_secs=effective_secs,
+            restore_at=restore_at,
+            detail=detail if isinstance(detail, dict) else {},
+        )
+
     def _do_upload_image(self, data: bytes, file_name: str) -> Dict[str, Any]:
         image = Image.open(BytesIO(data))
         width, height = image.size
@@ -1050,6 +1258,7 @@ class OpenAIBackendAPI:
                                json={"file_name": file_name, "file_size": len(data), "use_case": "multimodal",
                                      "width": width, "height": height},
                                timeout=60)
+        self._raise_if_upload_limit_exceeded(response, path)
         ensure_ok(response, path)
         upload_meta = response.json()
         response = self.session.put(
@@ -1393,6 +1602,7 @@ class OpenAIBackendAPI:
             },
             timeout=60,
         )
+        self._raise_if_upload_limit_exceeded(response, path)
         ensure_ok(response, path)
         payload = response.json()
         upload_url = str(payload.get("upload_url") or "")

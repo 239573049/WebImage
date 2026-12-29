@@ -740,6 +740,14 @@ class ConfigStore:
         return bool(value)
 
     @property
+    def auto_remove_upload_limited_accounts(self) -> bool:
+        """触发 /backend-api/files 429 上传上限限流时，是否自动从号池移除账号。"""
+        value = self.data.get("auto_remove_upload_limited_accounts", False)
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+
+    @property
     def auto_relogin_after_refresh(self) -> bool:
         value = self.data.get("auto_relogin_after_refresh", False)
         if isinstance(value, str):
@@ -836,6 +844,7 @@ class ConfigStore:
         data["image_remove_conversation_always"] = self.image_remove_conversation_always
         data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
         data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
+        data["auto_remove_upload_limited_accounts"] = self.auto_remove_upload_limited_accounts
         data["auto_relogin_after_refresh"] = self.auto_relogin_after_refresh
         data["log_levels"] = self.log_levels
         data["sensitive_words"] = self.sensitive_words

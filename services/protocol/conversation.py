@@ -17,7 +17,13 @@ from services.config import config
 from services.image_runtime_repository import account_health_key
 from services.image_storage_service import image_storage_service
 from services.means_storage_service import means_storage_service
-from services.openai_backend_api import ImageContentPolicyError, ImagePollTimeoutError, OpenAIBackendAPI
+from services.openai_backend_api import (
+    ImageContentPolicyError,
+    ImagePollTimeoutError,
+    OpenAIBackendAPI,
+    UploadLimitExceededError,
+    is_upload_limit_error,
+)
 from utils.helper import (
     extract_image_from_message_content,
     is_codex_image_model,
@@ -822,6 +828,21 @@ def stream_text_deltas(backend: OpenAIBackendAPI, request: ConversationRequest) 
             return
         except Exception as exc:
             error_message = str(exc)
+            if token and not emitted and is_upload_limit_error(exc):
+                account_service.handle_upload_limit_exceeded(
+                    token,
+                    "text_stream",
+                    error=error_message,
+                    retry_after_secs=getattr(exc, "retry_after_secs", None),
+                    restore_at=getattr(exc, "restore_at", None),
+                    release_image_slot=False,
+                )
+                token = account_service.get_text_access_token(
+                    excluded_tokens=set(attempted_tokens),
+                    model=request.model,
+                )
+                if token:
+                    continue
             if token and not emitted and is_token_invalid_error(error_message):
                 refreshed_token = account_service.refresh_access_token(token, force=True, event="text_stream")
                 if refreshed_token and refreshed_token != token and refreshed_token not in attempted_tokens:
@@ -1408,12 +1429,16 @@ def _generate_single_image(
     MAX_POLL_TIMEOUT_RETRIES = 4
     # Cloudflare 挑战页最大重试次数（新会话退避重试，不计入账号健康）
     MAX_CF_CHALLENGE_RETRIES = 2
+    # 文件上传上限限流（429 upload_protection_limit_exceeded）换账号最大重试次数
+    MAX_UPLOAD_LIMIT_RETRIES = 3
 
     text_reply_retry_count = 0
     tls_retry_count = 0
     conn_timeout_retry_count = 0
     poll_timeout_retry_count = 0
     cf_challenge_retry_count = 0
+    upload_limit_retry_count = 0
+    upload_limit_excluded_tokens: set[str] = set()
     account_email = ""
 
     while True:
@@ -1422,11 +1447,14 @@ def _generate_single_image(
                 request.progress_callback("getting_account")
             plan_type, _ = split_image_model(request.model)
             codex_model = is_codex_image_model(request.model)
-            token = account_service.get_available_access_token(
-                plan_type=plan_type,
-                source_type="codex" if codex_model else None,
-                plan_types=("plus", "team", "pro") if codex_model and not plan_type else None,
-            )
+            token_kwargs: dict[str, Any] = {
+                "plan_type": plan_type,
+                "source_type": "codex" if codex_model else None,
+                "plan_types": ("plus", "team", "pro") if codex_model and not plan_type else None,
+            }
+            if upload_limit_excluded_tokens:
+                token_kwargs["excluded_tokens"] = set(upload_limit_excluded_tokens)
+            token = account_service.get_available_access_token(**token_kwargs)
         except ImageQuotaBusyError as exc:
             # 账号健康但全部在忙：返回 429 让客户端稍后重试，而不是 502
             raise ImageGenerationError(
@@ -1618,6 +1646,36 @@ def _generate_single_image(
                 "error": last_error,
                 "index": index,
             })
+            if is_upload_limit_error(exc):
+                cleanup_result = account_service.handle_upload_limit_exceeded(
+                    token,
+                    "image_stream",
+                    error=last_error,
+                    retry_after_secs=getattr(exc, "retry_after_secs", None),
+                    restore_at=getattr(exc, "restore_at", None),
+                    release_image_slot=True,
+                )
+                upload_limit_excluded_tokens.add(token)
+                if not emitted_for_token and upload_limit_retry_count < MAX_UPLOAD_LIMIT_RETRIES:
+                    upload_limit_retry_count += 1
+                    logger.warning({
+                        "event": "image_stream_upload_limit_retry",
+                        "request_token": token,
+                        "account_email": account_email,
+                        "retry_count": upload_limit_retry_count,
+                        "removed": cleanup_result.get("removed"),
+                        "restore_at": cleanup_result.get("restore_at"),
+                        "index": index,
+                    })
+                    continue
+                raise ImageGenerationError(
+                    image_stream_error_message(last_error),
+                    status_code=429,
+                    error_type="rate_limit_error",
+                    code="upload_limit_exceeded",
+                    account_email=account_email,
+                    conversation_id="",
+                ) from exc
             if not emitted_for_token and is_token_invalid_error(last_error):
                 # 401/403：先刷新 token；刷新成功进入 half-open 探测，失败沿用异常账号处理
                 account_service.invalidate_image_validation_cache(token)

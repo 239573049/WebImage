@@ -45,6 +45,7 @@ export function ConfigCard() {
   const setImageTimeoutRetrySecs = useSettingsStore((state) => state.setImageTimeoutRetrySecs);
   const setAutoRemoveInvalidAccounts = useSettingsStore((state) => state.setAutoRemoveInvalidAccounts);
   const setAutoRemoveRateLimitedAccounts = useSettingsStore((state) => state.setAutoRemoveRateLimitedAccounts);
+  const setAutoRemoveUploadLimitedAccounts = useSettingsStore((state) => state.setAutoRemoveUploadLimitedAccounts);
   const setAutoReloginAfterRefresh = useSettingsStore((state) => state.setAutoReloginAfterRefresh);
   const setLogLevel = useSettingsStore((state) => state.setLogLevel);
   const setProxy = useSettingsStore((state) => state.setProxy);
@@ -336,10 +337,25 @@ export function ConfigCard() {
               />
             </label>
             <label className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-field/50 px-4 py-3">
-              <div className="text-[13px] font-medium text-foreground/80">自动移除限流账号</div>
+              <div className="space-y-0.5">
+                <div className="text-[13px] font-medium text-foreground/80">自动移除限流账号</div>
+                <div className="text-xs leading-5 text-muted-foreground">账号进入限流状态时自动从号池移除。</div>
+              </div>
               <Switch
                 checked={Boolean(config?.auto_remove_rate_limited_accounts)}
                 onCheckedChange={(checked) => setAutoRemoveRateLimitedAccounts(Boolean(checked))}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-field/50 px-4 py-3">
+              <div className="space-y-0.5">
+                <div className="text-[13px] font-medium text-foreground/80">自动清理上传限流账号</div>
+                <div className="text-xs leading-5 text-muted-foreground">
+                  触发文件上传上限（429 upload_protection_limit_exceeded）时自动从号池移除并切换其他账号重试；关闭时仅标记限流并按提示时间冷却。
+                </div>
+              </div>
+              <Switch
+                checked={Boolean(config?.auto_remove_upload_limited_accounts)}
+                onCheckedChange={(checked) => setAutoRemoveUploadLimitedAccounts(Boolean(checked))}
               />
             </label>
           </div>

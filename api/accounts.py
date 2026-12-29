@@ -63,6 +63,17 @@ class AccountHealthResetRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
 
 
+class AccountCleanupRequest(BaseModel):
+    mode: Literal[
+        "remove_upload_limited",
+        "remove_rate_limited",
+        "remove_abnormal",
+        "clear_upload_limit",
+        "clear_upload_cache",
+    ]
+    access_tokens: list[str] = Field(default_factory=list)
+
+
 class AccountExportRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
     format: Literal["json", "zip"] = "json"
@@ -265,6 +276,23 @@ def create_router() -> APIRouter:
         if not access_tokens:
             raise HTTPException(status_code=400, detail={"error": "access_tokens is required"})
         return await run_in_threadpool(account_service.reset_image_health, access_tokens)
+
+    @router.post("/api/accounts/cleanup")
+    async def cleanup_accounts(
+        body: AccountCleanupRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        """一键或批量清理上传限流/限流/异常账号与上传缓存。"""
+        require_admin(authorization)
+        access_tokens = _unique_tokens(body.access_tokens)
+        try:
+            return await run_in_threadpool(
+                account_service.cleanup_accounts,
+                body.mode,
+                access_tokens or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     @router.post("/api/accounts")
     async def create_accounts(body: AccountCreateRequest, authorization: str | None = Header(default=None)):

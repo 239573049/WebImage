@@ -12,7 +12,7 @@ from services.account_service import account_service
 from services.config import DATA_DIR
 from services.content_filter import request_text
 from services.log_service import LOG_TYPE_CALL, log_service
-from services.openai_backend_api import EDITABLE_FILE_MODEL, OpenAIBackendAPI
+from services.openai_backend_api import EDITABLE_FILE_MODEL, OpenAIBackendAPI, is_upload_limit_error
 from utils.helper import new_uuid
 
 TASK_STATUS_QUEUED = "queued"
@@ -53,11 +53,13 @@ def _file_url(path: Path, base_url: str) -> str:
     return f"{prefix}/files/{quote(rel, safe='/')}" if prefix else f"/files/{quote(rel, safe='/')}"
 
 
-def _editable_access_token() -> str:
+def _editable_access_token(excluded_tokens: set[str] | None = None) -> str:
+    excluded = set(excluded_tokens or set())
     accounts = [
         item for item in account_service.list_accounts()
-        if _clean(item.get("access_token"))
-           and item.get("status") not in {"禁用", "异常"}
+        if (tok := _clean(item.get("access_token")))
+           and tok not in excluded
+           and item.get("status") not in {"禁用", "异常", "限流"}
            and account_service._account_matches_any_plan_type(item, EDITABLE_FILE_PLAN_TYPES)
     ]
     if not accounts:
@@ -131,27 +133,48 @@ class EditableFileTaskService:
         token = ""
         account_email = ""
         self._update_task(key, status=TASK_STATUS_RUNNING, error="", started_ts=started)
-        backend = None
+        excluded_tokens: set[str] = set()
+        max_upload_limit_retries = 3
+        upload_limit_retries = 0
         try:
             if kind == "psd" and not base64_images:
                 raise ValueError("base64_images is empty")
-            token = _editable_access_token()
-            account = account_service.get_account(token) or {}
-            account_email = _clean(account.get("email"))
-            backend = OpenAIBackendAPI(token)
-            output_dir = EDITABLE_FILE_ROOT / kind / key.rsplit(":", 1)[-1]
-            result = backend.export_psd_zip(base64_images, prompt, output_dir) if kind == "psd" else backend.export_ppt_zip(base64_images, prompt, output_dir)
-            account_service.mark_text_used(token)
-            data = {"conversation_id": result.conversation_id, "primary_url": _file_url(result.primary_path, base_url), "zip_url": _file_url(result.zip_path, base_url)}
-            self._update_task(key, status=TASK_STATUS_SUCCESS, result=data, account_email=account_email, error="", ended_ts=time.time())
-            self._log_call(identity, kind, started, request_text(prompt), account_email=account_email, result=data)
+            while True:
+                backend = None
+                try:
+                    token = _editable_access_token(excluded_tokens) if excluded_tokens else _editable_access_token()
+                    account = account_service.get_account(token) or {}
+                    account_email = _clean(account.get("email"))
+                    backend = OpenAIBackendAPI(token)
+                    output_dir = EDITABLE_FILE_ROOT / kind / key.rsplit(":", 1)[-1]
+                    result = backend.export_psd_zip(base64_images, prompt, output_dir) if kind == "psd" else backend.export_ppt_zip(base64_images, prompt, output_dir)
+                    account_service.mark_text_used(token)
+                    data = {"conversation_id": result.conversation_id, "primary_url": _file_url(result.primary_path, base_url), "zip_url": _file_url(result.zip_path, base_url)}
+                    self._update_task(key, status=TASK_STATUS_SUCCESS, result=data, account_email=account_email, error="", ended_ts=time.time())
+                    self._log_call(identity, kind, started, request_text(prompt), account_email=account_email, result=data)
+                    return
+                except Exception as exc:
+                    if token and is_upload_limit_error(exc):
+                        account_service.handle_upload_limit_exceeded(
+                            token,
+                            f"editable_{kind}",
+                            error=str(exc),
+                            retry_after_secs=getattr(exc, "retry_after_secs", None),
+                            restore_at=getattr(exc, "restore_at", None),
+                            release_image_slot=False,
+                        )
+                        excluded_tokens.add(token)
+                        if upload_limit_retries < max_upload_limit_retries:
+                            upload_limit_retries += 1
+                            continue
+                    raise
+                finally:
+                    if backend is not None:
+                        backend.close()
         except Exception as exc:
             error = str(exc) or "editable file task failed"
             self._update_task(key, status=TASK_STATUS_ERROR, error=error, account_email=account_email, ended_ts=time.time())
             self._log_call(identity, kind, started, request_text(prompt), status="failed", error=error, account_email=account_email)
-        finally:
-            if backend is not None:
-                backend.close()
 
     def public_file_path(self, relative_path: str) -> Path:
         raw = str(relative_path or "").replace("\\", "/").lstrip("/")

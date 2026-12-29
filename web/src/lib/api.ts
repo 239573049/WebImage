@@ -51,6 +51,16 @@ export type Account = {
   image_assigned?: number;
   /** 最近一次失败原因 */
   health_last_error?: string | null;
+  /** 最近一次账号刷新/限流错误 */
+  last_refresh_error?: string | null;
+  /** 当前是否处于文件上传上限限流（429 upload_protection_limit_exceeded）冷却期 */
+  upload_limited?: boolean;
+  /** 文件上传限流冷却截止 ISO 时间 */
+  upload_limited_until?: string | null;
+  /** 文件上传限流原因/上游提示 */
+  upload_limit_reason?: string | null;
+  /** 当前账号在内存中的参考图上传缓存条目数 */
+  upload_cache_count?: number;
   last_used_at?: string | null;
   proxy?: string | null;
   /** 代理池里绑定的代理 id；空字符串表示未绑定 */
@@ -203,6 +213,7 @@ export type SettingsConfig = {
   image_timeout_retry_secs?: number | string;
   auto_remove_invalid_accounts?: boolean;
   auto_remove_rate_limited_accounts?: boolean;
+  auto_remove_upload_limited_accounts?: boolean;
   auto_relogin_after_refresh?: boolean;
   log_levels?: string[];
   image_storage?: ImageStorageSettings;
@@ -394,6 +405,8 @@ export type AccountPoolSummary = {
   limited: number;
   abnormal: number;
   disabled: number;
+  upload_limited?: number;
+  upload_cache_entries?: number;
   quota: number;
 };
 
@@ -414,7 +427,7 @@ export type AccountPageResponse = {
   /** 全部账号的汇总，不受过滤影响 */
   summary: AccountPoolSummary;
   /** 跟随关键字和类型过滤、不受状态过滤影响的各状态数量 */
-  status_counts: Record<"all" | "正常" | "限流" | "异常" | "禁用", number>;
+  status_counts: Record<"all" | "正常" | "限流" | "upload_limited" | "异常" | "禁用", number>;
   activity: { inflight: number; success: number; fail: number };
   types: string[];
 };
@@ -423,6 +436,22 @@ export type AccountBrief = {
   access_token: string;
   status: Account["status"];
   quota: number;
+  upload_limited?: boolean;
+};
+
+export type AccountCleanupMode =
+  | "remove_upload_limited"
+  | "remove_rate_limited"
+  | "remove_abnormal"
+  | "clear_upload_limit"
+  | "clear_upload_cache";
+
+export type AccountCleanupResponse = {
+  mode: AccountCleanupMode;
+  affected: number;
+  removed: number;
+  cleared: number;
+  cache_cleared: number;
 };
 
 function accountFilterParams(filters: { query?: string; type?: string; status?: string }) {
@@ -549,6 +578,13 @@ export async function resetAccountsHealth(accessTokens: string[]) {
   return httpRequest<{ items: Account[] }>("/api/accounts/health/reset", {
     method: "POST",
     body: { access_tokens: accessTokens },
+  });
+}
+
+export async function cleanupAccounts(mode: AccountCleanupMode, accessTokens: string[] = []) {
+  return httpRequest<AccountCleanupResponse>("/api/accounts/cleanup", {
+    method: "POST",
+    body: { mode, access_tokens: accessTokens },
   });
 }
 
