@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.9.5 - 2026-12-30
+
++ [新增] 支持开启或关闭账号的 ChatGPT 记忆功能（`POST /api/accounts/memory`）：通过 `PATCH /backend-api/settings/account_user_setting?feature=m3m&value=true|false` 自动联动「参考保存的记忆（`sunshine`）」与「参考历史对话（`moonshine`）」，并兼容老账号回退；刷新账号信息时同步拉取当前记忆开关状态。
++ [新增] 号池管理页面新增「记忆」列（点击单行即时切换开启/关闭）、底部勾选批量操作「关闭记忆 / 开启记忆」以及顶栏「记忆开关」全号池一键全部关闭/开启入口。
+
 ## 1.9.4 - 2026-12-29
 
 + [修复] 兼容识别历史遗留在 `health_last_error` / `last_refresh_error` 中的 `/backend-api/files` 429 上传限流账号：升级前触发过上传上限的账号现在会正确计入「上传限流」标签与统计、展示可读原因与冷却时间，并可被批量及一键清理准确命中。
