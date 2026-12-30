@@ -61,6 +61,8 @@ export type Account = {
   upload_limit_reason?: string | null;
   /** 当前账号在内存中的参考图上传缓存条目数 */
   upload_cache_count?: number;
+  /** ChatGPT 账号记忆功能（m3m）当前开关状态；null/undefined 表示尚未同步 */
+  memory_enabled?: boolean | null;
   last_used_at?: string | null;
   proxy?: string | null;
   /** 代理池里绑定的代理 id；空字符串表示未绑定 */
@@ -454,6 +456,14 @@ export type AccountCleanupResponse = {
   cache_cleared: number;
 };
 
+export type AccountMemoryUpdateResponse = {
+  enabled: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  errors: Array<{ token: string; email: string; error: string }>;
+};
+
 function accountFilterParams(filters: { query?: string; type?: string; status?: string }) {
   const params = new URLSearchParams();
   if (filters.query?.trim()) params.set("q", filters.query.trim());
@@ -585,6 +595,13 @@ export async function cleanupAccounts(mode: AccountCleanupMode, accessTokens: st
   return httpRequest<AccountCleanupResponse>("/api/accounts/cleanup", {
     method: "POST",
     body: { mode, access_tokens: accessTokens },
+  });
+}
+
+export async function updateAccountsMemory(enabled: boolean, accessTokens: string[] = []) {
+  return httpRequest<AccountMemoryUpdateResponse>("/api/accounts/memory", {
+    method: "POST",
+    body: { enabled, access_tokens: accessTokens },
   });
 }
 

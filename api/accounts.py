@@ -74,6 +74,11 @@ class AccountCleanupRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
 
 
+class AccountMemoryUpdateRequest(BaseModel):
+    enabled: bool
+    access_tokens: list[str] = Field(default_factory=list)
+
+
 class AccountExportRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
     format: Literal["json", "zip"] = "json"
@@ -293,6 +298,20 @@ def create_router() -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+    @router.post("/api/accounts/memory")
+    async def update_accounts_memory(
+        body: AccountMemoryUpdateRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        """单个、批量或全量开启/关闭账号的 ChatGPT 记忆功能（feature=m3m）。"""
+        require_admin(authorization)
+        access_tokens = _unique_tokens(body.access_tokens)
+        return await run_in_threadpool(
+            account_service.set_accounts_memory,
+            body.enabled,
+            access_tokens or None,
+        )
 
     @router.post("/api/accounts")
     async def create_accounts(body: AccountCreateRequest, authorization: str | None = Header(default=None)):

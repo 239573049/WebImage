@@ -488,6 +488,100 @@ class OpenAIBackendAPI:
             headers.update(extra)
         return headers
 
+    def _extract_chatgpt_account_id(self) -> str:
+        """从 JWT access_token 中提取 chatgpt_account_id，供需要工作区上下文的接口使用。"""
+        try:
+            parts = str(self.access_token or "").split(".")
+            if len(parts) < 2:
+                return ""
+            payload = parts[1] + ("=" * ((4 - len(parts[1]) % 4) % 4))
+            decoded = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+            auth_claim = decoded.get("https://api.openai.com/auth") if isinstance(decoded, dict) else None
+            if isinstance(auth_claim, dict):
+                return str(auth_claim.get("chatgpt_account_id") or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _account_context_headers(self, path: str, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        merged = dict(extra or {})
+        account_id = self._extract_chatgpt_account_id()
+        if account_id:
+            merged.setdefault("ChatGPT-Account-Id", account_id)
+        return self._headers(path, merged)
+
+    def get_memory_settings(self) -> Dict[str, Any]:
+        """查询当前账号的 ChatGPT 记忆（m3m / sunshine / moonshine）开关状态。"""
+        path = "/backend-api/settings/user"
+        response = self._fetch("get", self.base_url + path, headers=self._account_context_headers(path), timeout=20)
+        if response.status_code != 200:
+            self._raise_on_error(response, path)
+        payload = response.json() if response.text else {}
+        settings = payload.get("settings") if isinstance(payload, dict) and isinstance(payload.get("settings"), dict) else {}
+        m3m = settings.get("m3m") if isinstance(settings.get("m3m"), bool) else None
+        sunshine = settings.get("sunshine") if isinstance(settings.get("sunshine"), bool) else None
+        moonshine = settings.get("moonshine") if isinstance(settings.get("moonshine"), bool) else None
+        if m3m is not None:
+            memory_enabled: bool | None = m3m
+        elif sunshine is not None or moonshine is not None:
+            memory_enabled = bool(sunshine or moonshine)
+        else:
+            memory_enabled = None
+        return {
+            "memory_enabled": memory_enabled,
+            "m3m": m3m,
+            "sunshine": sunshine,
+            "moonshine": moonshine,
+        }
+
+    def _get_memory_enabled_safe(self) -> bool | None:
+        try:
+            return self.get_memory_settings().get("memory_enabled")
+        except Exception:
+            return None
+
+    def set_memory_enabled(self, enabled: bool) -> Dict[str, Any]:
+        """开启或关闭当前账号的 ChatGPT 记忆功能。
+
+        优先通过新版统一开关 `PATCH /backend-api/settings/account_user_setting?feature=m3m&value=true|false`
+        （会自动联动 sunshine 与 moonshine）；若旧账号不支持 m3m（400/404/422），自动回退依次设置
+        `sunshine` 与 `moonshine`。
+        """
+        if not self.access_token:
+            raise RuntimeError("access_token is required")
+        target_value = "true" if enabled else "false"
+        base_path = "/backend-api/settings/account_user_setting"
+        headers = self._account_context_headers(base_path, {"Accept": "application/json"})
+
+        response = self._fetch(
+            "patch",
+            f"{self.base_url}{base_path}?feature=m3m&value={target_value}",
+            headers=headers,
+            timeout=20,
+        )
+        if response.status_code == 200:
+            data = response.json() if response.text else {}
+            confirmed = data.get("m3m") if isinstance(data, dict) and isinstance(data.get("m3m"), bool) else bool(enabled)
+            return {"memory_enabled": confirmed, "feature": "m3m", "raw": data}
+
+        if response.status_code in (400, 404, 422):
+            # 兼容尚未迁移到 m3m 的老账号：依次切换 sunshine（保存的记忆）和 moonshine（历史对话）
+            fallback_results: dict[str, Any] = {}
+            for feature in ("sunshine", "moonshine"):
+                fb_resp = self._fetch(
+                    "patch",
+                    f"{self.base_url}{base_path}?feature={feature}&value={target_value}",
+                    headers=headers,
+                    timeout=20,
+                )
+                if fb_resp.status_code != 200:
+                    self._raise_on_error(fb_resp, f"{base_path}?feature={feature}")
+                fallback_results[feature] = fb_resp.json() if fb_resp.text else {}
+            return {"memory_enabled": bool(enabled), "feature": "sunshine+moonshine", "raw": fallback_results}
+
+        self._raise_on_error(response, f"{base_path}?feature=m3m")
+        return {"memory_enabled": bool(enabled), "feature": "m3m"}
+
     @staticmethod
     def _extract_quota_and_restore_at(limits_progress: list[Any]) -> tuple[int, str | None]:
         for item in limits_progress:
@@ -548,12 +642,14 @@ class OpenAIBackendAPI:
         """获取当前 token 的账号信息。"""
         if not self.access_token:
             raise RuntimeError("access_token is required")
-        executor = ThreadPoolExecutor(max_workers=3)
+        executor = ThreadPoolExecutor(max_workers=4)
         try:
             me_future = executor.submit(self._get_me)
             init_future = executor.submit(self._get_conversation_init)
             account_future = executor.submit(self._get_default_account)
+            memory_future = executor.submit(self._get_memory_enabled_safe)
             me_payload, init_payload, default_account = me_future.result(), init_future.result(), account_future.result()
+            memory_enabled = memory_future.result()
         except (KeyboardInterrupt, SystemExit):
             executor.shutdown(wait=False, cancel_futures=True)
             raise
@@ -578,6 +674,8 @@ class OpenAIBackendAPI:
             "restore_at": restore_at,
             "status": "限流" if quota == 0 else "正常",
         }
+        if memory_enabled is not None:
+            result["memory_enabled"] = memory_enabled
         logger.debug({
             "event": "backend_user_info_result",
             "email": result.get("email"),

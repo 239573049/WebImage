@@ -251,6 +251,8 @@ class AccountService:
         normalized["restore_at"] = normalized.get("restore_at") or None
         normalized["upload_limited_until"] = normalized.get("upload_limited_until") or None
         normalized["upload_limit_reason"] = normalized.get("upload_limit_reason") or None
+        raw_memory = normalized.get("memory_enabled")
+        normalized["memory_enabled"] = raw_memory if isinstance(raw_memory, bool) else None
         normalized["success"] = int(normalized.get("success") or 0)
         normalized["fail"] = int(normalized.get("fail") or 0)
         normalized["invalid_count"] = int(normalized.get("invalid_count") or 0)
@@ -1910,6 +1912,100 @@ class AccountService:
             "removed": 0,
             "cleared": cleared,
             "cache_cleared": cache_cleared,
+        }
+
+    def set_account_memory(self, access_token: str, enabled: bool, *, event: str = "set_account_memory") -> dict[str, Any]:
+        """为单个账号开启或关闭 ChatGPT 记忆功能，并同步保存最新状态。"""
+        if not access_token:
+            raise ValueError("access_token is required")
+
+        active_token = self.refresh_access_token(access_token, event=f"{event}:preflight") or access_token
+        from services.openai_backend_api import InvalidAccessTokenError, OpenAIBackendAPI
+
+        def _invoke(tok: str) -> dict[str, Any]:
+            backend = OpenAIBackendAPI(tok)
+            try:
+                return backend.set_memory_enabled(enabled)
+            finally:
+                backend.close()
+
+        try:
+            remote_res = _invoke(active_token)
+        except InvalidAccessTokenError:
+            refreshed_token = self.refresh_access_token(active_token, force=True, event=f"{event}:invalid_access_token")
+            if not refreshed_token or refreshed_token == active_token:
+                raise
+            active_token = refreshed_token
+            remote_res = _invoke(active_token)
+
+        confirmed = bool(remote_res.get("memory_enabled", enabled))
+        self.update_account(active_token, {"memory_enabled": confirmed}, quiet=True)
+        return {"access_token": active_token, "memory_enabled": confirmed, "feature": remote_res.get("feature", "m3m")}
+
+    def set_accounts_memory(
+        self,
+        enabled: bool,
+        access_tokens: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """批量或全量开启/关闭账号的 ChatGPT 记忆功能。"""
+        scoped = [str(tok or "").strip() for tok in (access_tokens or []) if str(tok or "").strip()]
+        with self._lock:
+            if scoped:
+                targets = list(dict.fromkeys(
+                    resolved
+                    for tok in scoped
+                    if (resolved := self._resolve_access_token_locked(tok)) in self._accounts
+                ))
+            else:
+                targets = [
+                    tok for tok, acc in self._accounts.items()
+                    if acc.get("status") not in {"禁用", "异常"}
+                ]
+            email_by_token = {tok: str((self._accounts.get(tok) or {}).get("email") or "") for tok in targets}
+
+        if not targets:
+            return {"enabled": bool(enabled), "total": 0, "succeeded": 0, "failed": 0, "errors": []}
+
+        succeeded = 0
+        errors: list[dict[str, str]] = []
+        max_workers = min(8, len(targets))
+
+        def _worker(tok: str) -> tuple[str, bool, str]:
+            try:
+                self.set_account_memory(tok, enabled)
+                return tok, True, ""
+            except Exception as exc:
+                return tok, False, str(exc)
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            for tok, ok, err in executor.map(_worker, targets):
+                if ok:
+                    succeeded += 1
+                else:
+                    errors.append({
+                        "token": anonymize_token(tok),
+                        "email": email_by_token.get(tok, ""),
+                        "error": err,
+                    })
+
+        action_label = "开启" if enabled else "关闭"
+        log_service.add(
+            LOG_TYPE_ACCOUNT,
+            f"批量{action_label}账号记忆：成功 {succeeded}/{len(targets)}",
+            {
+                "enabled": bool(enabled),
+                "total": len(targets),
+                "succeeded": succeeded,
+                "failed": len(errors),
+                "scoped": bool(scoped),
+            },
+        )
+        return {
+            "enabled": bool(enabled),
+            "total": len(targets),
+            "succeeded": succeeded,
+            "failed": len(errors),
+            "errors": errors,
         }
 
     def reset_image_health(self, access_tokens: list[str]) -> dict[str, object]:

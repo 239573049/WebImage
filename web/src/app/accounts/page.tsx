@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Box,
+  Brain,
   ChevronDown,
   Download,
   Eraser,
@@ -67,6 +68,7 @@ import {
   testProxy,
   testProxyPoolEntry,
   updateAccount,
+  updateAccountsMemory,
   type Account,
   type AccountBrief,
   type AccountCleanupMode,
@@ -392,6 +394,8 @@ function AccountsPageContent() {
   const [refreshingTokens, setRefreshingTokens] = useState<Set<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
+  const [isUpdatingMemory, setIsUpdatingMemory] = useState(false);
+  const [memoryUpdatingTokens, setMemoryUpdatingTokens] = useState<Set<string>>(new Set());
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRelogining, setIsRelogining] = useState(false);
   const [isResettingHealth, setIsResettingHealth] = useState(false);
@@ -594,6 +598,43 @@ function AccountsPageContent() {
       toast.error(message);
     } finally {
       setIsCleaning(false);
+    }
+  };
+
+  const handleToggleMemory = async (enabled: boolean, tokens: string[] = []) => {
+    const isSingle = tokens.length === 1;
+    if (isSingle) {
+      setMemoryUpdatingTokens((prev) => new Set(prev).add(tokens[0]));
+    } else {
+      setIsUpdatingMemory(true);
+    }
+    try {
+      const res = await updateAccountsMemory(enabled, tokens);
+      await loadAccounts(true);
+      const label = enabled ? "开启" : "关闭";
+      if (res.total === 0) {
+        toast.info("当前没有可操作的账号");
+      } else if (res.failed > 0) {
+        const firstErr = res.errors[0]?.error;
+        toast.error(
+          `${label}记忆：成功 ${res.succeeded}/${res.total}，失败 ${res.failed}${firstErr ? `（${firstErr}）` : ""}`,
+        );
+      } else {
+        toast.success(`已为 ${res.succeeded} 个账号${label}记忆功能`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `${enabled ? "开启" : "关闭"}记忆失败`;
+      toast.error(message);
+    } finally {
+      if (isSingle) {
+        setMemoryUpdatingTokens((prev) => {
+          const next = new Set(prev);
+          next.delete(tokens[0]);
+          return next;
+        });
+      } else {
+        setIsUpdatingMemory(false);
+      }
     }
   };
 
@@ -1081,7 +1122,7 @@ function AccountsPageContent() {
 
   const someCurrentSelected =
     !allCurrentSelected && currentRows.some((row) => selectedIds.includes(row.access_token));
-  const isBusy = isLoading || isRefreshing || isDeleting || isCleaning;
+  const isBusy = isLoading || isRefreshing || isDeleting || isCleaning || isUpdatingMemory;
   const uploadLimitedTotal = liveSummary.upload_limited ?? serverStatusCounts.upload_limited ?? 0;
   const uploadCacheTotal = liveSummary.upload_cache_entries ?? 0;
   const cleanableCount = uploadLimitedTotal + liveSummary.abnormal;
@@ -1109,6 +1150,43 @@ function AccountsPageContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="sm" disabled={isBusy || serverSummary.total === 0}>
+                {isUpdatingMemory ? (
+                  <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+                ) : (
+                  <Brain className="size-4 text-muted-foreground" />
+                )}
+                记忆开关
+                <ChevronDown className="size-3.5 text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[240px] space-y-1.5 p-2.5">
+              <div className="px-1.5 pb-1 text-xs font-semibold text-foreground">ChatGPT 记忆功能（全号池）</div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start font-normal"
+                disabled={isBusy}
+                onClick={() => void handleToggleMemory(false)}
+              >
+                全部关闭记忆
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start font-normal"
+                disabled={isBusy}
+                onClick={() => void handleToggleMemory(true)}
+              >
+                全部开启记忆
+              </Button>
+              <p className="px-1.5 pt-1 text-[11px] leading-4 text-muted-foreground">
+                调用 ChatGPT <code className="rounded bg-secondary px-1">m3m</code> 设置，自动联动「参考保存的记忆」与「参考历史对话」；可在列表中单独点击切换。
+              </p>
+            </PopoverContent>
+          </Popover>
           <Popover>
             <PopoverTrigger asChild>
               <Button variant="outline" size="sm" disabled={isBusy || serverSummary.total === 0}>
@@ -1579,7 +1657,7 @@ function AccountsPageContent() {
 
           {currentRows.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1220px] text-left text-[13px] tabular-nums">
+              <table className="w-full min-w-[1280px] text-left text-[13px] tabular-nums">
                 <thead className="text-xs text-muted-foreground">
                   <tr className="border-b border-border [&>th]:h-8 [&>th]:px-2.5 [&>th]:font-medium [&>th]:whitespace-nowrap">
                     <th className="w-10 !pr-0 !pl-3.5">
@@ -1592,6 +1670,7 @@ function AccountsPageContent() {
                     <th>账号</th>
                     <th>状态</th>
                     <th>上传 / 原因</th>
+                    <th>记忆</th>
                     <th>类型</th>
                     <th className="text-right">额度</th>
                     <th>恢复</th>
@@ -1622,6 +1701,8 @@ function AccountsPageContent() {
                       "";
                     const inflight = account.image_inflight ?? 0;
                     const isRowRefreshing = refreshingTokens.has(account.access_token);
+                    const isRowMemoryUpdating = memoryUpdatingTokens.has(account.access_token);
+                    const memoryEnabled = account.memory_enabled;
 
                     return (
                       <tr
@@ -1706,6 +1787,35 @@ function AccountsPageContent() {
                               <span className="text-muted-foreground">—</span>
                             ) : null}
                           </div>
+                        </td>
+                        <td className="text-xs">
+                          <button
+                            type="button"
+                            disabled={isBusy || isRowMemoryUpdating}
+                            onClick={() => void handleToggleMemory(memoryEnabled === false, [account.access_token])}
+                            title={
+                              memoryEnabled === true
+                                ? "当前已开启记忆，点击关闭"
+                                : memoryEnabled === false
+                                  ? "当前已关闭记忆，点击开启"
+                                  : "尚未同步记忆状态（点击关闭记忆，或刷新账号同步）"
+                            }
+                            className={cn(
+                              "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                              memoryEnabled === true
+                                ? "border-success/30 bg-success/12 text-success hover:bg-success/20"
+                                : memoryEnabled === false
+                                  ? "border-border bg-secondary/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                  : "border-dashed border-border text-muted-foreground hover:border-border-strong hover:text-foreground",
+                            )}
+                          >
+                            {isRowMemoryUpdating ? (
+                              <LoaderCircle className="size-3 animate-spin" />
+                            ) : (
+                              <Brain className="size-3" />
+                            )}
+                            {memoryEnabled === true ? "开启" : memoryEnabled === false ? "关闭" : "未知"}
+                          </button>
                         </td>
                         <td>
                           {displayAccountType(account)}
@@ -1888,6 +1998,22 @@ function AccountsPageContent() {
                 disabled: isResettingHealth,
                 title: "清除选中账号的健康分/熔断状态，立即重新参与图片调度",
                 onClick: () => void handleResetHealth(selectedTokens),
+              },
+              {
+                label: "关闭记忆",
+                icon: <Brain className="size-3.5" />,
+                loading: isUpdatingMemory,
+                disabled: isUpdatingMemory,
+                title: "批量关闭选中账号的 ChatGPT 记忆功能（m3m=false）",
+                onClick: () => void handleToggleMemory(false, selectedTokens),
+              },
+              {
+                label: "开启记忆",
+                icon: <Brain className="size-3.5" />,
+                loading: isUpdatingMemory,
+                disabled: isUpdatingMemory,
+                title: "批量开启选中账号的 ChatGPT 记忆功能（m3m=true）",
+                onClick: () => void handleToggleMemory(true, selectedTokens),
               },
               {
                 label: "清理冷却/缓存",
